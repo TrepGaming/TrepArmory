@@ -39,7 +39,6 @@ local SLOT_INFO = {}
 for _, s in ipairs(Bar.SLOTS) do SLOT_INFO[s[1]] = { label = s[2], name = s[3] } end
 
 local OFF_HAND, MAIN_HAND = 17, 16
-local IN_COMBAT_OK = { [16] = true, [17] = true, [18] = true }   -- INVSLOTS_EQUIPABLE_IN_COMBAT
 
 local bar, grip, flyout
 local armoryButton
@@ -51,48 +50,9 @@ local function opts() return ns.db.options.armoryBar end
 -- Items for a slot, and equipping one
 ---------------------------------------------------------------------------
 
--- Other items that fit invSlot: from your bags, or worn in the paired slot
--- (the other ring or trinket). Bank items aren't offered.
-function Bar:GetCandidates(invSlot)
-    local found, list = {}, {}
-    GetInventoryItemsForSlot(invSlot, found)
-    for location, itemID in pairs(found) do
-        local d = ns.Bank.Decode(location)
-        local entry = { location = location, itemID = itemID }
-        if d.isBags and not d.isBank then
-            entry.bag, entry.slot = d.bag, d.slot
-        elseif d.isPlayer and not d.isBags and d.slot ~= invSlot then
-            entry.invSlot = d.slot
-        end
-        if entry.bag or entry.invSlot then table.insert(list, entry) end
-    end
-    table.sort(list, function(a, b) return a.location < b.location end)
-    return list
-end
-
-local function doEquip(entry, invSlot)
-    ClearCursor()
-    if entry.bag then
-        if C_Container.GetContainerItemID(entry.bag, entry.slot) ~= entry.itemID then return end
-        C_Container.PickupContainerItem(entry.bag, entry.slot)
-    else
-        if GetInventoryItemID("player", entry.invSlot) ~= entry.itemID then return end
-        PickupInventoryItem(entry.invSlot)
-    end
-    PickupInventoryItem(invSlot)   -- equips it; whatever was there goes where it came from
-    ClearCursor()                  -- if the game refused, put it back
-end
-
-function Bar:Equip(entry, invSlot)
-    local name = C_Item.GetItemNameByID(entry.itemID) or "item"
-    if InCombatLockdown() and not IN_COMBAT_OK[invSlot] then
-        -- Trinkets and armor can't be changed in combat; do it as soon as it ends.
-        ns:RunOutOfCombat("slot" .. invSlot, function() doEquip(entry, invSlot) end)
-        ns:Announce("Will equip %s when combat ends.", name)
-        return
-    end
-    doEquip(entry, invSlot)
-end
+-- Candidates and equipping live in ns.Gear (ItemSets.lua), shared with rules.
+function Bar:GetCandidates(invSlot) return ns.Gear:Candidates(invSlot) end
+function Bar:Equip(entry, invSlot) ns.Gear:EquipEntry(entry, invSlot) end
 
 ---------------------------------------------------------------------------
 -- Flyout (shared by all bar buttons)

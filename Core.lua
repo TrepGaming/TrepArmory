@@ -8,14 +8,16 @@ ns.name = ADDON_NAME
 ns.version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON_NAME, "Version") or "dev"
 
 local ACCOUNT_DEFAULTS = {
-    dbVersion = 1,
+    dbVersion = 2,
     options = {
         rulesEnabled = true,        -- run the conditional auto-equip engine
         restorePrevious = true,     -- when no rule matches any more, re-equip what was worn before
         clearEmptySlots = true,     -- loading a bar layout empties slots that were empty when it was saved
         useHighestRank = true,      -- place the highest known rank of a saved spell
         announce = true,            -- chat messages when sets/bars change automatically
-        theme = "default",          -- "default" or "ellesmere" (follow EllesmereUI when installed)
+        theme = nil,                -- nil = automatic (EllesmereUI if installed), "default" or "ellesmere"
+        paneButtons = true,         -- To Bank / From Bank under the character pane's Equipment Manager
+        charButton = true,          -- TrepArmory button on the character sheet
         bankPanel = {
             enabled = true,         -- show the panel beside the bank window
             side = "RIGHT",         -- RIGHT, LEFT, TOP or BOTTOM of the bank window
@@ -36,6 +38,8 @@ local ACCOUNT_DEFAULTS = {
 
 local CHAR_DEFAULTS = {
     dbVersion = 1,
+    itemSets = {},      -- trinket-only / weapon-only sets (ItemSets.lua)
+    nextItemSetID = 1,
     barLayouts = {},    -- ordered list of named action bar layouts
     nextLayoutID = 1,
     rules = {},         -- ordered list; first match wins
@@ -170,6 +174,12 @@ ns:On("ADDON_LOADED", function(_, name)
     if name ~= ADDON_NAME then return end
     TrepArmoryDB = TrepArmoryDB or {}
     TrepArmoryCharDB = TrepArmoryCharDB or {}
+    -- v1 builds saved theme = "default" for everyone; make that "automatic" so
+    -- EllesmereUI users get its theme without having to pick it.
+    if (TrepArmoryDB.dbVersion or 1) < 2 and TrepArmoryDB.options and TrepArmoryDB.options.theme == "default" then
+        TrepArmoryDB.options.theme = nil
+    end
+    if TrepArmoryDB.dbVersion then TrepArmoryDB.dbVersion = math.max(TrepArmoryDB.dbVersion, 2) end
     applyDefaults(TrepArmoryDB, ACCOUNT_DEFAULTS)
     applyDefaults(TrepArmoryCharDB, CHAR_DEFAULTS)
     ns.db = TrepArmoryDB

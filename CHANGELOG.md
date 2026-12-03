@@ -10,6 +10,10 @@
 - Armory Bar: a floating, lockable, scalable bar with an equipment-set picker and slot buttons (trinkets and weapons by default; any slot can be added). Hover to swap in items from your bags; click to use the item. The off-hand button shows only when the main hand isn't a two-hander, unless set to always show.
 - Rule editor reworked: per-rule Save / Revert, conditions as `[condition] [If / If not] [value]` rows, with Group / Instance / PvP sub-menus; rules reorder with arrows on each row.
 - Bank panel rows have an Equip button.
+- Trinket-only and weapon-only item sets (Item Sets tab). Rules can equip one instead of a whole set, layered on top of whatever set rule is active, with the previous items restored afterwards.
+- Sets tab (the default page) shows each set's items and where each one is.
+- TrepArmory button on the character sheet. It and the Equipment Manager To Bank / From Bank buttons can each be turned off.
+- Theme defaults to Automatic: EllesmereUI's look when it's installed.
 - Named action bar layouts, saved and loaded on demand, independent of gear. Each layout can be set to load automatically when a chosen set is equipped (off by default).
 - Out-of-combat queue for gear swaps and bar loads.
 - Rules and layouts stay attached to sets through renames and delete-and-recreate.

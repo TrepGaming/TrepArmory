@@ -354,12 +354,13 @@ TrepArmoryCharDB = {
 }
 
 local ns = {}
-for _, file in ipairs({ "Core.lua", "Skin.lua", "Widgets.lua", "Sets.lua", "Bars.lua", "Bank.lua",
+for _, file in ipairs({ "Core.lua", "Skin.lua", "Widgets.lua", "Sets.lua", "Bars.lua", "Bank.lua", "ItemSets.lua",
     "Conditions.lua", "Rules.lua", "ArmoryBar.lua", "UI.lua", "BankPanel.lua" }) do
     local chunk = assert(loadfile(file))
     chunk("TrepArmory", ns)
 end
 
+CharacterFrame = CreateFrame("Frame", "CharacterFrame")
 local RAID = addSet("Raid", { [1] = 1001, [5] = 1005, [13] = 1013 })
 local RIDING = addSet("Riding", { [13] = 2013 })
 local CAT = addSet("Cat", { [1] = 1001 })   -- shares its head piece with Raid
@@ -705,7 +706,7 @@ check(catRule.name == "Cat (edited)" and rp.draft.id == bearRule.id, "switching 
 rp:Open(nil)
 check(rp.draft.id == nil and rp.dirty, "New opens an unsaved draft")
 rp:Save()
-check(alerts[#alerts][2]:find("Choose the set"), "Save without a set asks for one")
+check(alerts[#alerts][2]:find("Choose what"), "Save without a set asks for one")
 rp.draft.setID = CAT; rp.draft.name = "From UI"
 table.insert(rp.draft.conditions, { key = "mounted", negate = true })
 rp:Save()
@@ -782,6 +783,81 @@ local bankRow = TrepArmoryBankPanel.rows and TrepArmoryBankPanel.rows[1]
 check(bankRow and bankRow.equip ~= nil, "bank panel rows have an Equip button")
 
 ---------------------------------------------------------------------------
+-- 5e. Trinket / weapon rules (item sets)
+---------------------------------------------------------------------------
+check(ns.Skin:Resolve(nil) == "ellesmere" and ns.Skin:Resolve("default") == "default",
+    "theme 'automatic' resolves to EllesmereUI when it's installed")
+
+for _, r in ipairs(ns.Rules:All()) do r.enabled = false end   -- isolate from earlier rules
+fire("ZONE_CHANGED"); flush()
+W.mounted = false
+W.worn[13], W.worn[14] = 3001, 3002
+bag(0).items = { [1] = 5001 }                 -- Carrot on a Stick in the backpack
+W.fits[5001] = { [13] = true, [14] = true }
+local carrotDraft = ns.ItemSets:NewDraft("trinket")
+carrotDraft.name = "Riding trinket"
+carrotDraft.items[13] = { id = 5001, name = "Carrot on a Stick" }
+carrotDraft.items[16] = { id = 4001 }          -- not a trinket slot: dropped on save
+local carrot = ns.ItemSets:Save(carrotDraft)
+check(carrot.items[13] and carrot.items[16] == nil, "trinket set keeps only trinket slots")
+
+local rd = ns.Rules:NewDraft()
+rd.name, rd.action, rd.itemSetID = "Carrot when mounted", "trinket", carrot.id
+table.insert(rd.conditions, { key = "mounted", negate = false })
+local carrotRule = ns.Rules:Save(rd)
+check(ns.Rules:HasTarget(carrotRule) and carrotRule.setID == nil, "trinket rule points at the item set")
+
+W.mounted = true; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); flush(); flush()
+check(W.worn[13] == 5001 and W.worn[14] == 3002, "mounting puts the carrot in trinket 1 only")
+check(ns.Rules:IsActive(carrotRule.id) and ns.Rules.state.activeRuleID == nil,
+    "trinket rule is active without a whole-set rule")
+
+-- a whole set equipped while mounted takes trinket 1; the carrot goes back on
+W.sets[NEW].equipped = false
+W.worn[13] = 3001; bag(0).items[1] = 5001   -- as if the set swap put its own trinket on
+fire("EQUIPMENT_SWAP_FINISHED", true, NEW); flush(); flush()
+check(W.worn[13] == 5001, "a set swap doesn't knock the carrot off while the rule holds")
+
+W.mounted = false; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); flush(); flush()
+check(W.worn[13] == 3001 and not ns.Rules:IsActive(carrotRule.id), "dismounting puts the previous trinket back")
+
+W.combat = true
+W.mounted = true; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); flush(); flush()
+check(W.worn[13] == 3001 and ns:IsQueued("slot13"), "trinket rule in combat waits for combat to end")
+W.combat = false; fire("PLAYER_REGEN_ENABLED"); flush()
+check(W.worn[13] == 5001, "...and applies when it ends")
+W.mounted = false; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); flush(); flush()
+
+-- weapon kind
+local wd = ns.ItemSets:NewDraft("weapon")
+wd.items[16] = { id = 4003 }
+local wset = ns.ItemSets:Save(wd)
+check(wset.kind == "weapon" and wset.items[16], "weapon set saved")
+local badRule = ns.Rules:NewDraft(); badRule.action = "weapon"; badRule.itemSetID = carrot.id
+check(not ns.Rules:HasTarget(badRule), "a weapon rule can't use a trinket set")
+
+-- Item Sets tab: draft and save
+local ip = ns.UI.itemSetsPanel
+ns.UI:Toggle(); ns.UI:ShowPanel(3)
+ip:Open(nil)
+check(ip.draft and ip.dirty and ip.draft.kind == "trinket", "New opens an unsaved trinket set")
+ip.draft.name = "Engineering"; ip.draft.items[14] = { id = 3003 }
+local nSets = #ns.ItemSets:All()
+ip.saveButton._scripts.OnClick()
+check(#ns.ItemSets:All() == nSets + 1 and not ip.dirty, "Save adds the item set")
+local choices = ns.ItemSets:Choices(13)
+check(#choices >= 1 and choices[1].worn, "editor offers the equipped item first")
+
+-- character sheet: pane buttons and the TrepArmory button can be turned off
+check(TrepArmoryCharacterButton ~= nil and TrepArmoryCharacterButton:IsShown(), "character sheet button exists")
+ns.db.options.charButton = false; ns:Fire("CHARPANE_CHANGED")
+check(not TrepArmoryCharacterButton:IsShown(), "character sheet button can be hidden")
+ns.db.options.charButton = true; ns:Fire("CHARPANE_CHANGED")
+ns.UI:Toggle()   -- close
+TrepArmoryCharacterButton._scripts.OnClick()
+check(TrepArmoryFrame:IsShown() and ns.UI.current == 1, "character sheet button opens TrepArmory on the Sets page")
+
+---------------------------------------------------------------------------
 -- 6. Slash commands and UI smoke test
 ---------------------------------------------------------------------------
 SlashCmdList.TREPARMORY("savebars Slash Test")
@@ -792,19 +868,19 @@ runMover()
 SlashCmdList.TREPARMORY("status")
 SlashCmdList.TREPARMORY("bogus")
 SlashCmdList.TREPARMORY("")          -- builds + shows the window
-for i = 1, 5 do ns.UI:ShowPanel(i) end
+for i = 1, 6 do ns.UI:ShowPanel(i) end
 local plainTabs = 0
 for _, e in ipairs(frameLog) do
     if e.kind == "Button" and e.template == nil and skinnedWith("Tab", e.frame) then plainTabs = plainTabs + 1 end
 end
-check(plainTabs == 5, "with the EllesmereUI theme, tabs are plain buttons (no repainting template)")
+check(plainTabs == 6, "with the EllesmereUI theme, tabs are plain buttons (no repainting template)")
 ns:Fire("RULES_CHANGED"); ns:Fire("BARS_CHANGED"); ns:Fire("BANK_STATE_CHANGED")
 check(TrepArmoryFrame ~= nil, "window built and all four tabs refresh")
 
 -- EllesmereUI theme (requested in saved options before load)
 check(skinnedWith("Shell", TrepArmoryFrame), "main window gets EllesmereUI's Shell")
 check(skinnedWith("Shell", TrepArmoryBankPanel), "bank panel gets EllesmereUI's Shell")
-check(skinCount("Button") > 10 and skinCount("Dropdown") > 5 and skinCount("Tab") == 5,
+check(skinCount("Button") > 10 and skinCount("Dropdown") > 5 and skinCount("Tab") == 6,
     "buttons, dropdowns and tabs skinned")
 check(skinCount("SetTabSelection") > 0, "tab selection driven through SetTabSelection")
 local beforeCount = #skinCalls

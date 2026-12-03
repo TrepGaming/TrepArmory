@@ -1,8 +1,8 @@
 -- TrepArmory: Skin
--- Optional EllesmereUI theme through its public skinning API (SKINNING_API.md in
--- the EllesmereUI repo). The default Blizzard look is used unless the "Follow
--- EllesmereUI" theme is chosen in Options *and* EllesmereUI is installed with
--- third-party skinning on for TrepArmory. Skins can't be peeled off a frame
+-- EllesmereUI theme through its public skinning API (SKINNING_API.md in the
+-- EllesmereUI repo). By default ("Automatic") TrepArmory follows EllesmereUI
+-- when it's installed and uses the Blizzard look otherwise; Options can force
+-- either. EllesmereUI's own per-addon third-party skinning switch still applies. Skins can't be peeled off a frame
 -- once applied, so changing the theme takes effect after a /reload.
 
 local _, ns = ...
@@ -16,7 +16,13 @@ function Skin:IsAvailable()
     return type(EllesmereUI) == "table" and type(EllesmereUI.RegisterSkin) == "function"
 end
 
--- The theme chosen at load time (a change applies after /reload).
+-- nil ("automatic") means EllesmereUI's look when it's installed.
+function Skin:Resolve(theme)
+    if theme == "ellesmere" or (theme == nil and self:IsAvailable()) then return "ellesmere" end
+    return "default"
+end
+
+-- The theme in effect since load (a change applies after /reload).
 function Skin:Wanted()
     return self.loadedTheme == "ellesmere" and self:IsAvailable()
 end
@@ -49,7 +55,7 @@ function Skin:SetTabSelection(tab, selected)
 end
 
 ns:RegisterCallback("DB_READY", function()
-    Skin.loadedTheme = ns.db.options.theme
+    Skin.loadedTheme = Skin:Resolve(ns.db.options.theme)
 end)
 
 -- Registering is free: EllesmereUI only calls back if its third-party skinning

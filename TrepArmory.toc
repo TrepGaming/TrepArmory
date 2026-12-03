@@ -16,6 +16,7 @@ Widgets.lua
 Sets.lua
 Bars.lua
 Bank.lua
+ItemSets.lua
 Conditions.lua
 Rules.lua
 ArmoryBar.lua

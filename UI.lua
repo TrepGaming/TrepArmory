@@ -26,23 +26,45 @@ end
 ---------------------------------------------------------------------------
 local setsPanel = {}
 
+local SET_ROW_HEIGHT = 76
+local ITEM_SIZE = 24
+local WHERE_COLORS = {   -- strip under each item icon: where the item is right now
+    worn = { 0.25, 1, 0.25 }, bags = { 0.85, 0.85, 0.85 }, bank = { 0.3, 0.6, 1 }, missing = { 1, 0.2, 0.2 },
+}
+local WHERE_TEXT = { worn = "Equipped", bags = "In your bags", bank = "In your bank", missing = "Missing" }
+
+local function itemTooltip(icon)
+    GameTooltip:SetOwner(icon, "ANCHOR_RIGHT")
+    local it = icon.item
+    if it.where == "worn" then
+        GameTooltip:SetInventoryItem("player", it.slot)
+    elseif it.bag then
+        GameTooltip:SetBagItem(it.bag, it.slot)
+    elseif it.itemID then
+        GameTooltip:SetItemByID(it.itemID)
+    end
+    local c = WHERE_COLORS[it.where]
+    GameTooltip:AddLine(WHERE_TEXT[it.where], c[1], c[2], c[3])
+    GameTooltip:Show()
+end
+
 local function buildSetRow(parent)
     local row = CreateFrame("Frame", nil, parent)
-    row:SetSize(WIDTH - 60, ROW_HEIGHT)
+    row:SetSize(WIDTH - 60, SET_ROW_HEIGHT)
     RowBackground(row)
 
     row.icon = row:CreateTexture(nil, "ARTWORK")
-    row.icon:SetSize(36, 36)
-    row.icon:SetPoint("LEFT", 4, 0)
+    row.icon:SetSize(32, 32)
+    row.icon:SetPoint("TOPLEFT", 6, -6)
 
     row.name = Label(row, "", "GameFontNormal")
-    row.name:SetPoint("TOPLEFT", row.icon, "TOPRIGHT", 8, -2)
+    row.name:SetPoint("TOPLEFT", row.icon, "TOPRIGHT", 8, -1)
 
     row.status = Label(row, "", "GameFontHighlightSmall")
-    row.status:SetPoint("BOTTOMLEFT", row.icon, "BOTTOMRIGHT", 8, 2)
+    row.status:SetPoint("BOTTOMLEFT", row.icon, "BOTTOMRIGHT", 8, 1)
 
     row.fromBank = Button(row, "From Bank", 84, function() ns.Bank:Withdraw(row.setID) end)
-    row.fromBank:SetPoint("RIGHT", -6, 0)
+    row.fromBank:SetPoint("TOPRIGHT", -6, -6)
     Tooltip(row.fromBank, "From Bank", "Move this set's items from your bank into your bags. The bank must be open.")
     row.toBank = Button(row, "To Bank", 76, function() ns.Bank:Deposit(row.setID) end)
     row.toBank:SetPoint("RIGHT", row.fromBank, "LEFT", -2, 0)
@@ -50,6 +72,25 @@ local function buildSetRow(parent)
         "Move this set's items from your bags into your bank. Items you're wearing stay on. The bank must be open.")
     row.equip = Button(row, "Equip", 60, function() ns.Sets:Equip(row.setID, "manual") end)
     row.equip:SetPoint("RIGHT", row.toBank, "LEFT", -10, 0)
+
+    -- the set's items, one icon per slot it uses
+    row.items = {}
+    for i = 1, 19 do
+        local icon = CreateFrame("Frame", nil, row)
+        icon:SetSize(ITEM_SIZE, ITEM_SIZE + 3)
+        icon:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 6 + (i - 1) * (ITEM_SIZE + 4), 5)
+        icon.tex = icon:CreateTexture(nil, "ARTWORK")
+        icon.tex:SetSize(ITEM_SIZE, ITEM_SIZE)
+        icon.tex:SetPoint("TOP")
+        icon.tex:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+        icon.where = icon:CreateTexture(nil, "OVERLAY")
+        icon.where:SetSize(ITEM_SIZE, 2)
+        icon.where:SetPoint("BOTTOM")
+        icon:EnableMouse(true)
+        icon:SetScript("OnEnter", itemTooltip)
+        icon:SetScript("OnLeave", GameTooltip_Hide)
+        row.items[i] = icon
+    end
     return row
 end
 
@@ -62,7 +103,7 @@ function setsPanel:Build(parent)
     self.intro:SetPoint("TOPLEFT", 12, -8)
     self.intro:SetWidth(WIDTH - 40)
 
-    self.scroll = ScrollArea(p, WIDTH - 50, HEIGHT - 110)
+    self.scroll = ScrollArea(p, WIDTH - 50, HEIGHT - 100)
     self.scroll:SetPoint("TOPLEFT", 10, -30)
 
     self.empty = Label(p, "No Equipment Manager sets yet.\n\nOpen your character pane (C), choose the "
@@ -75,9 +116,9 @@ end
 function setsPanel:Refresh()
     if not self.frame then return end
     local bankOpen = ns.Bank.isOpen and not ns.Bank:IsBusy()
-    self.intro:SetText(ns.Bank.isOpen
-        and "|cff40ff40Bank open|r: To Bank and From Bank move a set's items."
-        or "Open your bank to move a set's items with To Bank and From Bank.")
+    self.intro:SetText("Under each item: |cff40ff40equipped|r · |cffd9d9d9bags|r · |cff4d99ffbank|r · "
+        .. "|cffff3333missing|r." .. (ns.Bank.isOpen and "  |cff40ff40Bank open.|r"
+        or "  Open your bank to use To Bank / From Bank."))
 
     local sets = ns.Sets:GetAll()
     local content = self.scroll.content
@@ -85,25 +126,41 @@ function setsPanel:Refresh()
         local row = self.rows[i]
         if not row then
             row = buildSetRow(content)
-            row:SetPoint("TOPLEFT", 0, -(i - 1) * (ROW_HEIGHT + 4))
+            row:SetPoint("TOPLEFT", 0, -(i - 1) * (SET_ROW_HEIGHT + 4))
             self.rows[i] = row
         end
         row.setID = set.id
         row.icon:SetTexture(set.icon)
         row.name:SetText(set.name .. (set.isEquipped and "  |cff40ff40(equipped)|r" or ""))
 
-        local c = ns.Bank:Summarize(set.id)
-        local parts = { ("Worn %d"):format(c.worn), ("Bags %d"):format(c.bags), ("Bank %d"):format(c.bank) }
-        if c.missing > 0 then table.insert(parts, ("|cffff4040Missing %d|r"):format(c.missing)) end
+        local items = ns.Bank:GetSetItems(set.id)
+        local c = { worn = 0, bags = 0, bank = 0, missing = 0 }
+        for j, it in ipairs(items) do
+            c[it.where] = c[it.where] + 1
+            local icon = row.items[j]
+            if icon then
+                icon.item = it
+                icon.tex:SetTexture(it.itemID and C_Item.GetItemIconByID(it.itemID) or 134400)
+                icon.tex:SetDesaturated(it.where == "missing")
+                local wc = WHERE_COLORS[it.where]
+                icon.where:SetColorTexture(wc[1], wc[2], wc[3], 1)
+                icon:Show()
+            end
+        end
+        for j = #items + 1, #row.items do row.items[j]:Hide() end
+
+        local parts = { ("%d items"):format(#items) }
+        if c.bank > 0 then table.insert(parts, ("|cff4d99ff%d in bank|r"):format(c.bank)) end
+        if c.missing > 0 then table.insert(parts, ("|cffff3333%d missing|r"):format(c.missing)) end
         row.status:SetText(table.concat(parts, "  ·  "))
 
-        -- Enabled for a worn set too, so clicking explains why it won't move.
+        row.equip:SetEnabled(not set.isEquipped)
         row.toBank:SetEnabled(bankOpen and (c.bags > 0 or set.isEquipped))
         row.fromBank:SetEnabled(bankOpen and c.bank > 0)
         row:Show()
     end
     for i = #sets + 1, #self.rows do self.rows[i]:Hide() end
-    content:SetHeight(math.max(1, #sets * (ROW_HEIGHT + 4)))
+    content:SetHeight(math.max(1, #sets * (SET_ROW_HEIGHT + 4)))
     self.empty:SetShown(#sets == 0)
 end
 
@@ -113,6 +170,9 @@ end
 -- New / Delete underneath. Right: an editor working on a copy of the rule;
 -- nothing changes until Save.
 ---------------------------------------------------------------------------
+local RULE_ACTIONS = {
+    { "set", "Equip a full set" }, { "trinket", "Equip trinkets" }, { "weapon", "Equip weapons" },
+}
 local rulesPanel = { selectedID = nil, draft = nil, dirty = false }
 UI.rulesPanel = rulesPanel
 local MAX_CONDITIONS = 9
@@ -145,8 +205,8 @@ end
 function rulesPanel:Save()
     local d = self.draft
     if not d then return end
-    if not ns.Sets:Resolve(d.setID, d.setName) then
-        ns.W.Alert("Choose the set this rule should equip before saving.")
+    if not ns.Rules:HasTarget(d) then
+        ns.W.Alert("Choose what this rule should equip before saving.")
         return
     end
     local rule = ns.Rules:Save(d)
@@ -359,25 +419,53 @@ function rulesPanel:Build(parent)
     end)
     self.enabled:SetPoint("LEFT", self.nameBox, "RIGHT", 10, 0)
 
-    local setLabel = Label(ed, "Equip set", "GameFontNormalSmall")
+    local setLabel = Label(ed, "Then", "GameFontNormalSmall")
     setLabel:SetPoint("TOPLEFT", nameLabel, "BOTTOMLEFT", 0, -18)
-    self.setDropdown = Dropdown(ed, 200, "Choose a set", function(_, root)
-        local sets = ns.Sets:GetAll()
-        if #sets == 0 then root:CreateTitle("No Equipment Manager sets") end
-        for _, set in ipairs(sets) do
-            root:CreateRadio(set.name,
-                function(id) return self.draft and self.draft.setID == id end,
-                function(id)
-                    self.draft.setID, self.draft.setName = id, ns.Sets:GetName(id)
-                    self:MarkDirty()
+    self.actionDropdown = Dropdown(ed, 140, "Equip a full set", function(_, root)
+        for _, a in ipairs(RULE_ACTIONS) do
+            root:CreateRadio(a[2],
+                function(v) return self.draft and (self.draft.action or "set") == v end,
+                function(v)
+                    if (self.draft.action or "set") ~= v then
+                        self.draft.action = v
+                        self.draft.setID, self.draft.setName, self.draft.itemSetID = nil, nil, nil
+                        self:MarkDirty()
+                    end
                 end,
-                set.id)
+                a[1])
         end
     end)
-    self.setDropdown:SetPoint("LEFT", setLabel, "RIGHT", 10, 0)
+    self.actionDropdown:SetPoint("LEFT", setLabel, "RIGHT", 10, 0)
+    self.setDropdown = Dropdown(ed, 150, "Choose…", function(_, root)
+        local d = self.draft
+        if not d then return end
+        local action = d.action or "set"
+        if action == "set" then
+            local sets = ns.Sets:GetAll()
+            if #sets == 0 then root:CreateTitle("No Equipment Manager sets") end
+            for _, set in ipairs(sets) do
+                root:CreateRadio(set.name,
+                    function(id) return d.setID == id end,
+                    function(id) d.setID, d.setName = id, ns.Sets:GetName(id); self:MarkDirty() end,
+                    set.id)
+            end
+        else
+            local sets = ns.ItemSets:All(action)
+            if #sets == 0 then
+                root:CreateTitle(("No %s sets yet: add one in the Item Sets tab"):format(action))
+            end
+            for _, set in ipairs(sets) do
+                root:CreateRadio(set.name,
+                    function(id) return d.itemSetID == id end,
+                    function(id) d.itemSetID = id; self:MarkDirty() end,
+                    set.id)
+            end
+        end
+    end)
+    self.setDropdown:SetPoint("LEFT", self.actionDropdown, "RIGHT", 6, 0)
 
     self.matchText = Label(ed, "", "GameFontHighlightSmall")
-    self.matchText:SetPoint("LEFT", self.setDropdown, "RIGHT", 10, 0)
+    self.matchText:SetPoint("LEFT", self.enabled.Text, "RIGHT", 14, 0)
 
     local condLabel = Label(ed, "Conditions (all must be true)", "GameFontNormalSmall")
     condLabel:SetPoint("TOPLEFT", setLabel, "BOTTOMLEFT", 0, -20)
@@ -435,9 +523,11 @@ function rulesPanel:RefreshList()
         else
             local rule = e.rule
             b.ruleID = rule.id
-            local active = ns.Rules.state.activeRuleID == rule.id
+            local active = ns.Rules:IsActive(rule.id)
             local color = not rule.enabled and "|cff777777" or (active and "|cff40ff40" or "|cffffffff")
-            b.text:SetText(("%s%d. %s|r"):format(color, e.index, rule.name))
+            local kind = ns.Rules:Action(rule)
+            local suffix = kind == "trinket" and " |cff999999(trinkets)|r" or kind == "weapon" and " |cff999999(weapons)|r" or ""
+            b.text:SetText(("%s%d. %s|r%s"):format(color, e.index, rule.name, suffix))
             b.sel:SetShown(rule.id == self.selectedID)
             b.up:SetShown(e.index > 1)
             b.down:SetShown(e.index < #rules)
@@ -464,6 +554,7 @@ function rulesPanel:RefreshEditor()
 
     if not self.nameBox:HasFocus() then self.nameBox:SetText(d.name or "") end
     self.enabled:SetChecked(d.enabled)
+    self.actionDropdown:GenerateMenu()
     self.setDropdown:GenerateMenu()
 
     local n = math.min(#d.conditions, MAX_CONDITIONS)
@@ -497,8 +588,8 @@ function rulesPanel:RefreshMatch()
         if not def or (def.argType and (c.arg == nil or c.arg == "")) then complete = false end
     end
     local text
-    if not ns.Sets:Resolve(d.setID, d.setName) then
-        text = "|cffff8040no set chosen|r"
+    if not ns.Rules:HasTarget(d) then
+        text = "|cffff8040choose what to equip|r"
     elseif #d.conditions == 0 then
         text = "|cff888888add a condition|r"
     elseif not complete then
@@ -509,6 +600,216 @@ function rulesPanel:RefreshMatch()
         text = "|cff888888false right now|r"
     end
     self.matchText:SetText(text)
+end
+
+---------------------------------------------------------------------------
+-- Item Sets panel: trinket-only and weapon-only sets for rules to equip
+---------------------------------------------------------------------------
+local itemSetsPanel = { draft = nil, dirty = false }
+UI.itemSetsPanel = itemSetsPanel
+local KIND_ORDER = { "trinket", "weapon" }
+
+function itemSetsPanel:Open(set)
+    self.draft = set and ns.ItemSets:Copy(set) or ns.ItemSets:NewDraft("trinket")
+    self.dirty = set == nil
+    self:Refresh()
+end
+
+function itemSetsPanel:Leave(fn)
+    if self.draft and self.dirty then
+        Confirm(("Discard unsaved changes to '%s'?"):format(self.draft.name or "this set"), function()
+            self.dirty = false
+            fn()
+        end)
+    else
+        fn()
+    end
+end
+
+function itemSetsPanel:MarkDirty()
+    self.dirty = true
+    self:Refresh()
+end
+
+function itemSetsPanel:Build(parent)
+    local p = CreateFrame("Frame", nil, parent)
+    p:SetAllPoints()
+    self.frame = p
+
+    local listLabel = Label(p, "Trinket & weapon sets", "GameFontNormalSmall")
+    listLabel:SetPoint("TOPLEFT", 12, -8)
+    self.listScroll = ScrollArea(p, 186, HEIGHT - 140)
+    self.listScroll:SetPoint("TOPLEFT", 10, -26)
+    self.listRows = {}
+
+    local new = Button(p, "New", 80, function() self:Leave(function() self:Open(nil) end) end)
+    new:SetPoint("BOTTOMLEFT", 10, 10)
+    self.deleteButton = Button(p, "Delete", 80, function()
+        local d = self.draft
+        if d and d.id then
+            Confirm(("Delete '%s'? Rules that use it will stop doing anything."):format(d.name), function()
+                ns.ItemSets:Delete(d.id)
+                self.draft, self.dirty = nil, false
+                self:Refresh()
+            end)
+        elseif d then
+            self.draft, self.dirty = nil, false
+            self:Refresh()
+        end
+    end)
+    self.deleteButton:SetPoint("LEFT", new, "RIGHT", 6, 0)
+
+    local ed = CreateFrame("Frame", nil, p)
+    ed:SetPoint("TOPLEFT", 222, -8)
+    ed:SetPoint("BOTTOMRIGHT", -12, 8)
+    self.editor = ed
+
+    local intro = Label(ed, "A trinket or weapon set changes only those slots. Use one in a rule "
+        .. "(Then → Equip trinkets / Equip weapons), e.g. Carrot on a Stick in Trinket 1 while mounted. "
+        .. "When the rule ends, what you had on goes back.", "GameFontDisableSmall")
+    intro:SetPoint("TOPLEFT", 0, -2)
+    intro:SetWidth(420)
+
+    local nameLabel = Label(ed, "Name", "GameFontNormalSmall")
+    nameLabel:SetPoint("TOPLEFT", 0, -46)
+    self.nameBox = EditBox(ed, 200, function(text)
+        if self.draft and text ~= "" and text ~= self.draft.name then self.draft.name = text; self:MarkDirty() end
+    end)
+    self.nameBox:SetPoint("LEFT", nameLabel, "RIGHT", 14, 0)
+
+    local kindLabel = Label(ed, "Type", "GameFontNormalSmall")
+    kindLabel:SetPoint("TOPLEFT", nameLabel, "BOTTOMLEFT", 0, -20)
+    self.kind = Dropdown(ed, 120, "Trinkets", function(_, root)
+        for _, kind in ipairs(KIND_ORDER) do
+            root:CreateRadio(ns.ItemSets.KINDS[kind].label,
+                function(v) return self.draft and self.draft.kind == v end,
+                function(v)
+                    if self.draft.kind ~= v then self.draft.kind = v; self.draft.items = {}; self:MarkDirty() end
+                end,
+                kind)
+        end
+    end)
+    self.kind:SetPoint("LEFT", kindLabel, "RIGHT", 14, 0)
+
+    self.slotRows = {}
+    for i = 1, 3 do
+        local row = CreateFrame("Frame", nil, ed)
+        row:SetSize(420, 26)
+        row:SetPoint("TOPLEFT", kindLabel, "BOTTOMLEFT", 0, -16 - (i - 1) * 30)
+        row.label = Label(row, "", "GameFontHighlightSmall")
+        row.label:SetPoint("LEFT")
+        row.label:SetWidth(80)
+        row.item = Dropdown(row, 260, "Leave unchanged", function(_, root)
+            local d, slot = self.draft, row.invSlot
+            root:CreateRadio("Leave unchanged",
+                function() return d.items[slot] == nil end,
+                function() d.items[slot] = nil; self:MarkDirty() end)
+            for _, choice in ipairs(ns.ItemSets:Choices(slot)) do
+                local text = (choice.name or ("item " .. choice.id)) .. (choice.worn and " (equipped)" or "")
+                root:CreateRadio(text,
+                    function(id) return d.items[slot] and d.items[slot].id == id end,
+                    function(id) d.items[slot] = { id = id, name = choice.name }; self:MarkDirty() end,
+                    choice.id)
+            end
+        end)
+        row.item:SetPoint("LEFT", row.label, "RIGHT", 6, 0)
+        self.slotRows[i] = row
+    end
+
+    self.useWorn = Button(ed, "Use what I'm wearing", 160, function()
+        local d = self.draft
+        for _, slot in ipairs(ns.ItemSets.KINDS[d.kind].slots) do
+            local id = GetInventoryItemID("player", slot)
+            d.items[slot] = id and { id = id, name = C_Item.GetItemNameByID(id) } or nil
+        end
+        self:MarkDirty()
+    end)
+    self.useWorn:SetPoint("TOPLEFT", kindLabel, "BOTTOMLEFT", 0, -112)
+
+    self.saveButton = Button(ed, "Save", 90, function()
+        local set = ns.ItemSets:Save(self.draft)
+        self.dirty = false
+        self:Open(set)
+        ns:Print("Saved '%s'.", set.name)
+    end)
+    self.saveButton:SetPoint("BOTTOMRIGHT", 0, 2)
+    self.revertButton = Button(ed, "Revert", 80, function()
+        self.dirty = false
+        local set = self.draft and self.draft.id and ns.ItemSets:Get(self.draft.id)
+        if set then self:Open(set) else self.draft = nil; self:Refresh() end
+    end)
+    self.revertButton:SetPoint("RIGHT", self.saveButton, "LEFT", -6, 0)
+    self.saveState = Label(ed, "", "GameFontHighlightSmall")
+    self.saveState:SetPoint("RIGHT", self.revertButton, "LEFT", -10, 0)
+
+    self.none = Label(p, "Select a set on the left, or click New.", "GameFontDisable")
+    self.none:SetPoint("CENTER", ed, "CENTER")
+end
+
+function itemSetsPanel:Refresh()
+    if not self.frame then return end
+    if self.draft and self.draft.id and not ns.ItemSets:Get(self.draft.id) then self.draft, self.dirty = nil, false end
+
+    -- list
+    local entries = {}
+    for _, set in ipairs(ns.ItemSets:All()) do table.insert(entries, set) end
+    if self.draft and not self.draft.id then table.insert(entries, { new = true }) end
+    local content = self.listScroll.content
+    for i, e in ipairs(entries) do
+        local b = self.listRows[i]
+        if not b then
+            b = CreateFrame("Button", nil, content)
+            b:SetSize(184, 21)
+            b:SetPoint("TOPLEFT", 0, -(i - 1) * 22)
+            local hl = b:CreateTexture(nil, "HIGHLIGHT"); hl:SetAllPoints(); hl:SetColorTexture(1, 1, 1, 0.08)
+            b.sel = b:CreateTexture(nil, "BACKGROUND"); b.sel:SetAllPoints(); b.sel:SetColorTexture(0.3, 0.6, 1, 0.25)
+            b.text = Label(b, "", "GameFontHighlightSmall")
+            b.text:SetPoint("LEFT", 6, 0); b.text:SetPoint("RIGHT", -4, 0); b.text:SetWordWrap(false)
+            b:SetScript("OnClick", function(btn)
+                if btn.setID and self.draft and self.draft.id == btn.setID then return end
+                if not btn.setID then return end
+                self:Leave(function() self:Open(ns.ItemSets:Get(btn.setID)) end)
+            end)
+            self.listRows[i] = b
+        end
+        if e.new then
+            b.setID = nil
+            b.text:SetText("|cffffd100" .. (self.draft.name or "New set") .. " (unsaved)|r")
+            b.sel:Show()
+        else
+            b.setID = e.id
+            b.text:SetText(e.name .. " |cff999999(" .. ns.ItemSets.KINDS[e.kind].label:lower() .. ")|r")
+            b.sel:SetShown(self.draft and self.draft.id == e.id)
+        end
+        b:Show()
+    end
+    for i = #entries + 1, #self.listRows do self.listRows[i]:Hide() end
+    content:SetHeight(math.max(1, #entries * 22))
+
+    -- editor
+    local d = self.draft
+    self.editor:SetShown(d ~= nil)
+    self.none:SetShown(d == nil)
+    self.deleteButton:SetEnabled(d ~= nil)
+    if not d then return end
+    if not self.nameBox:HasFocus() then self.nameBox:SetText(d.name or "") end
+    self.kind:GenerateMenu()
+    local slots = ns.ItemSets.KINDS[d.kind].slots
+    for i, row in ipairs(self.slotRows) do
+        local slot = slots[i]
+        row:SetShown(slot ~= nil)
+        if slot then
+            row.invSlot = slot
+            row.label:SetText(ns.ItemSets.SLOT_LABELS[slot])
+            -- an item you no longer carry still shows by name
+            row.item:SetDefaultText(d.items[slot] and (d.items[slot].name or ("item " .. d.items[slot].id))
+                or "Leave unchanged")
+            row.item:GenerateMenu()
+        end
+    end
+    self.saveButton:SetEnabled(self.dirty)
+    self.revertButton:SetEnabled(self.dirty)
+    self.saveState:SetText(self.dirty and "|cffff9933Unsaved changes|r" or "|cff888888Saved|r")
 end
 
 ---------------------------------------------------------------------------
@@ -675,9 +976,12 @@ function optionsPanel:Build(parent)
     appearance:SetPoint("TOPLEFT", col, -10)
     local themeLabel = Label(p, "Theme", "GameFontHighlightSmall")
     themeLabel:SetPoint("TOPLEFT", col, -38)
-    self.theme = Dropdown(p, 180, "Default", function(_, root)
-        root:CreateRadio("Default",
-            function() return ns.db.options.theme ~= "ellesmere" end,
+    self.theme = Dropdown(p, 200, "Automatic", function(_, root)
+        root:CreateRadio("Automatic (EllesmereUI if installed)",
+            function() return ns.db.options.theme == nil end,
+            function() ns.db.options.theme = nil; self:Refresh() end)
+        root:CreateRadio("Default (Blizzard)",
+            function() return ns.db.options.theme == "default" end,
             function() ns.db.options.theme = "default"; self:Refresh() end)
         local eui = root:CreateRadio("Follow EllesmereUI",
             function() return ns.db.options.theme == "ellesmere" end,
@@ -734,6 +1038,19 @@ function optionsPanel:Build(parent)
     self.posNote:SetPoint("TOPLEFT", self.resetPos, "BOTTOMLEFT", 0, -8)
     self.posNote:SetWidth(300)
 
+    local sheet = Header(p, "Character sheet")
+    sheet:SetPoint("TOPLEFT", col, -330)
+    self.paneButtons = Check(p, "To Bank / From Bank under the Equipment Manager", function(v)
+        ns.db.options.paneButtons = v and true or false
+        ns:Fire("CHARPANE_CHANGED")
+    end)
+    self.paneButtons:SetPoint("TOPLEFT", col, -352)
+    self.charButton = Check(p, "TrepArmory button on the character sheet", function(v)
+        ns.db.options.charButton = v and true or false
+        ns:Fire("CHARPANE_CHANGED")
+    end)
+    self.charButton:SetPoint("TOPLEFT", col, -378)
+
     local ver = Label(p, "TrepArmory " .. tostring(ns.version) .. "  •  /ta help for commands", "GameFontDisableSmall")
     ver:SetPoint("BOTTOMLEFT", 14, 12)
 end
@@ -744,12 +1061,12 @@ function optionsPanel:Refresh()
     for key, c in pairs(self.checks) do c:SetChecked(o[key]) end
 
     self.theme:GenerateMenu()
-    local pendingReload = (o.theme or "default") ~= (ns.Skin.loadedTheme or "default")
+    local pendingReload = ns.Skin:Resolve(o.theme) ~= (ns.Skin.loadedTheme or "default")
     if not ns.Skin:IsAvailable() then
         self.themeNote:SetText("EllesmereUI isn't installed, so the default look is used.")
     elseif pendingReload then
         self.themeNote:SetText("|cffffd100Reload your UI to apply the new theme.|r")
-    elseif o.theme == "ellesmere" then
+    elseif ns.Skin.loadedTheme == "ellesmere" then
         self.themeNote:SetText("Following EllesmereUI. If it looks unstyled, check that EllesmereUI's "
             .. "Third-Party Addons skinning is on for TrepArmory.")
     else
@@ -757,6 +1074,8 @@ function optionsPanel:Refresh()
     end
     self.reload:SetShown(pendingReload)
 
+    self.paneButtons:SetChecked(o.paneButtons)
+    self.charButton:SetChecked(o.charButton)
     local b = o.bankPanel
     self.bankEnabled:SetChecked(b.enabled)
     self.side:GenerateMenu()
@@ -781,6 +1100,7 @@ end
 local PANELS = {
     { "Sets", setsPanel },
     { "Rules", rulesPanel },
+    { "Item Sets", itemSetsPanel },
     { "Action Bars", barsPanel },
     { "Armory Bar", ns.ArmoryBar.OptionsPanel },
     { "Options", optionsPanel },
@@ -818,7 +1138,7 @@ function UI:CreateTab(parent, text, onClick)
         tab = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
         tab:SetText(text)
     end
-    tab:SetSize(110, 22)
+    tab:SetSize(104, 22)
     tab:SetScript("OnClick", onClick)
     return tab
 end
@@ -848,7 +1168,7 @@ function UI:Build()
 
     for i, entry in ipairs(PANELS) do
         local tab = UI:CreateTab(frame, entry[1], function() UI:ShowPanel(i) end)
-        tab:SetPoint("TOPLEFT", 12 + (i - 1) * 114, -28)
+        tab:SetPoint("TOPLEFT", 12 + (i - 1) * 108, -28)
         tabs[i] = tab
         entry[2]:Build(body)
     end
@@ -868,7 +1188,15 @@ end
 
 function UI:Toggle()
     self:Build()
+    if not frame:IsShown() then self.current = 1 end   -- opens on the Sets page
     frame:SetShown(not frame:IsShown())
+end
+
+-- Open (or switch) to a tab.
+function UI:Open(index)
+    self:Build()
+    self.current = index or 1
+    if frame:IsShown() then self:ShowPanel(self.current) else frame:Show() end
 end
 
 function UI:Refresh()
@@ -877,7 +1205,7 @@ function UI:Refresh()
     end
 end
 
-for _, msg in ipairs({ "SETS_CHANGED", "RULES_CHANGED", "RULE_STATE_CHANGED", "OPTIONS_CHANGED",
+for _, msg in ipairs({ "SETS_CHANGED", "RULES_CHANGED", "RULE_STATE_CHANGED", "OPTIONS_CHANGED", "ITEMSETS_CHANGED",
     "BARS_CHANGED", "BANK_STATE_CHANGED", "BANKPANEL_CHANGED", "BANK_JOB_CHANGED" }) do
     ns:RegisterCallback(msg, function() UI:Refresh() end)
 end
@@ -897,7 +1225,7 @@ end
 local function updatePaneButtons()
     if not paneButtons then return end
     local id = selectedPaneSet()
-    local open = ns.Bank.isOpen
+    local open = ns.Bank.isOpen and ns.db.options.paneButtons
     for _, b in ipairs(paneButtons) do b:SetShown(open) end
     if not open then return end
     local c = id and ns.Bank:Summarize(id)
@@ -930,15 +1258,50 @@ local function addPaneButtons()
     updatePaneButtons()
 end
 
-for _, msg in ipairs({ "BANK_STATE_CHANGED", "SETS_CHANGED", "BANK_JOB_CHANGED" }) do
+for _, msg in ipairs({ "BANK_STATE_CHANGED", "SETS_CHANGED", "BANK_JOB_CHANGED", "CHARPANE_CHANGED" }) do
     ns:RegisterCallback(msg, updatePaneButtons)
 end
+
+---------------------------------------------------------------------------
+-- TrepArmory button on the character sheet (outside its top-right corner)
+---------------------------------------------------------------------------
+local charButton
+
+local function updateCharButton()
+    if charButton then charButton:SetShown(ns.db.options.charButton) end
+end
+
+local function addCharButton()
+    if charButton or not CharacterFrame then return end
+    charButton = CreateFrame("Button", "TrepArmoryCharacterButton", CharacterFrame)
+    charButton:SetSize(34, 34)
+    charButton:SetPoint("TOPLEFT", CharacterFrame, "TOPRIGHT", 2, -28)
+    local border = charButton:CreateTexture(nil, "BACKGROUND")
+    border:SetAllPoints()
+    border:SetColorTexture(0.05, 0.05, 0.05, 0.9)
+    local icon = charButton:CreateTexture(nil, "ARTWORK")
+    icon:SetPoint("TOPLEFT", 2, -2)
+    icon:SetPoint("BOTTOMRIGHT", -2, 2)
+    icon:SetTexture("Interface\\Icons\\INV_Chest_Plate16")
+    icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    local hl = charButton:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints(icon)
+    hl:SetColorTexture(1, 1, 1, 0.2)
+    charButton:SetScript("OnClick", function() UI:Open(1) end)
+    Tooltip(charButton, "TrepArmory", "Open your sets, rules and the Armory Bar settings.")
+    ns.Skin:Apply("SquareIcon", icon, charButton)
+    updateCharButton()
+end
+
+ns:RegisterCallback("CHARPANE_CHANGED", updateCharButton)
 
 ns:RegisterCallback("LOGIN", function()
     if PaperDollFrame then
         local ok, err = pcall(addPaneButtons)
         if not ok then ns:Debug("Couldn't add character pane buttons: %s", tostring(err)) end
     end
+    local ok, err = pcall(addCharButton)
+    if not ok then ns:Debug("Couldn't add the character sheet button: %s", tostring(err)) end
 end)
 
 -- Addon compartment (the addon list button by the minimap).

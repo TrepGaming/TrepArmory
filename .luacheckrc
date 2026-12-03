@@ -12,7 +12,7 @@ read_globals = {
   "PlayerHasToy", "IsMounted", "IsSwimming", "IsResting", "IsInGroup", "IsInRaid", "IsInInstance",
   "GetShapeshiftForm", "GetRealZoneText", "GetZoneText", "GetSubZoneText", "GetMinimapZoneText",
   "issecretvalue", "loadstring", "geterrorhandler", "hooksecurefunc", "time", "date", "GameTooltip",
-  "GameTooltip_Hide", "PaperDollFrame", "Enum", "bit", "C_Bank", "C_Container", "ITEM_INVENTORY_LOCATION_PLAYER",
+  "GameTooltip_Hide", "PaperDollFrame", "CharacterFrame", "Enum", "bit", "C_Bank", "C_Container", "ITEM_INVENTORY_LOCATION_PLAYER",
   "ITEM_INVENTORY_LOCATION_BANK", "ITEM_INVENTORY_LOCATION_BAGS", "ITEM_INVENTORY_BAG_BIT_OFFSET",
   "ITEM_INVENTORY_BANK_BAG_OFFSET", "INVSLOT_FIRST_EQUIPPED", "INVSLOT_LAST_EQUIPPED", "EQUIPMENT_SET_EMPTY_SLOT",
   "EQUIPMENT_SET_IGNORED_SLOT", "EQUIPMENT_SET_ITEM_MISSING", "IsInventoryItemLocked", "GetInventoryItemID",

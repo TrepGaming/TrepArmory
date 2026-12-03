@@ -1,19 +1,35 @@
 -- TrepArmory: Rules
--- Ordered rules; the first enabled rule whose conditions all hold decides which
--- Equipment Manager set should be worn. The engine only acts on *changes* in
--- which rule matches, so it never fights a manual swap you make while a rule
--- is still in effect.
+-- Ordered rules. Each rule does one of three things when its conditions hold:
+--   "set"     equip a whole Equipment Manager set
+--   "trinket" equip a trinket-only item set (ItemSets.lua)
+--   "weapon"  equip a weapon-only item set
+-- Each kind is its own channel: the first matching rule of that kind wins, so a
+-- trinket rule (Carrot on a Stick while mounted) can apply on top of whatever
+-- set rule is in effect. When a channel's rule stops matching, what was there
+-- before goes back. The engine only acts on *changes* in which rule matches,
+-- so it never fights a manual swap while a rule is still in effect.
 
 local _, ns = ...
 local Rules = {}
 ns.Rules = Rules
 
 local state = {
-    activeRuleID = nil,   -- rule currently in effect
-    returnSetID = nil,    -- set worn before the first rule took over
+    activeRuleID = nil,   -- whole-set rule currently in effect
+    returnSetID = nil,    -- set worn before the first whole-set rule took over
     returnSetName = nil,
+    partial = {           -- trinket / weapon channels
+        trinket = { activeRuleID = nil, returnItems = nil },
+        weapon  = { activeRuleID = nil, returnItems = nil },
+    },
 }
 Rules.state = state
+
+function Rules:Action(rule) return rule.action or "set" end
+
+function Rules:IsActive(id)
+    return state.activeRuleID == id or state.partial.trinket.activeRuleID == id
+        or state.partial.weapon.activeRuleID == id
+end
 
 ---------------------------------------------------------------------------
 -- CRUD
@@ -46,7 +62,7 @@ end
 
 function Rules:Copy(rule)
     return { id = rule.id, name = rule.name, enabled = rule.enabled, setID = rule.setID, setName = rule.setName,
-             conditions = copyConditions(rule.conditions) }
+             action = rule.action, itemSetID = rule.itemSetID, conditions = copyConditions(rule.conditions) }
 end
 
 function Rules:NewDraft()
@@ -67,11 +83,21 @@ function Rules:Save(draft)
     end
     rule.name = (draft.name and draft.name ~= "") and draft.name or ("Rule " .. rule.id)
     rule.enabled = draft.enabled and true or false
-    rule.setID = draft.setID
-    rule.setName = draft.setID and ns.Sets:GetName(draft.setID) or draft.setName
+    rule.action = draft.action or "set"
+    if rule.action == "set" then
+        rule.setID = draft.setID
+        rule.setName = draft.setID and ns.Sets:GetName(draft.setID) or draft.setName
+        rule.itemSetID = nil
+    else
+        rule.itemSetID = draft.itemSetID
+        rule.setID, rule.setName = nil, nil
+    end
     rule.conditions = conditions
     -- A rule that changed may no longer be the one in effect; let the engine re-decide.
     if self.state.activeRuleID == rule.id then self.state.activeRuleID = nil; self.state.reapply = true end
+    for _, ch in pairs(state.partial) do
+        if ch.activeRuleID == rule.id then ch.activeRuleID = nil; ch.reapply = true end
+    end
     ns:Fire("RULES_CHANGED")
     self:RequestEvaluate()
     return rule
@@ -137,32 +163,112 @@ end
 ---------------------------------------------------------------------------
 -- Evaluation
 ---------------------------------------------------------------------------
+-- Does the rule have something to equip?
+function Rules:HasTarget(rule)
+    local action = self:Action(rule)
+    if action == "set" then return ns.Sets:Resolve(rule.setID, rule.setName) ~= nil end
+    local set = rule.itemSetID and ns.ItemSets:Get(rule.itemSetID)
+    return set ~= nil and set.kind == action
+end
+
 function Rules:Matches(rule)
     if not rule.enabled or #rule.conditions == 0 then return false end
-    if not ns.Sets:Resolve(rule.setID, rule.setName) then return false end
+    if not self:HasTarget(rule) then return false end
     for _, cond in ipairs(rule.conditions) do
         if not ns.Conditions:Check(cond) then return false end
     end
     return true
 end
 
-function Rules:FindMatch()
+function Rules:FindMatch(action)
+    action = action or "set"
     for _, rule in ipairs(ns.char.rules) do
-        if self:Matches(rule) then return rule end
+        if self:Action(rule) == action and self:Matches(rule) then return rule end
     end
 end
+
+-- Trinket / weapon channel. returnItems holds what was in the slots before the
+-- first rule of this kind took over.
+local function evaluatePartial(kind)
+    local ch = state.partial[kind]
+    local match = Rules:FindMatch(kind)
+    local matchID = match and match.id
+    local reapply = ch.reapply
+    ch.reapply = nil
+    if matchID == ch.activeRuleID and not reapply then return false end
+
+    if match then
+        local set = ns.ItemSets:Get(match.itemSetID)
+        local slots = ns.ItemSets.KINDS[kind].slots
+        if not ch.returnItems then ch.returnItems = ns.ItemSets:Snapshot(slots) end
+        ch.activeRuleID = matchID
+        -- slots the previous rule changed but this one doesn't: put them back
+        local plan = ns.ItemSets:Plan(set)
+        for _, slot in ipairs(slots) do
+            if not plan[slot] and ch.returnItems[slot] and GetInventoryItemID("player", slot) ~= ch.returnItems[slot] then
+                plan[slot] = ch.returnItems[slot]
+            end
+        end
+        ch.plan = ns.ItemSets:Plan(set)
+        ns:Announce("Equipping |cffffd100%s|r (%s).", set.name, match.name)
+        ns.Gear:EquipMany(plan, set.name)
+    elseif ch.activeRuleID or reapply then
+        ch.activeRuleID, ch.plan = nil, nil
+        local back = ch.returnItems
+        ch.returnItems = nil
+        if back and ns.db.options.restorePrevious then
+            local plan = {}
+            for slot, itemID in pairs(back) do
+                if itemID and GetInventoryItemID("player", slot) ~= itemID then plan[slot] = itemID end
+            end
+            if next(plan) then
+                ns:Announce("Putting your %s back.", ns.ItemSets.KINDS[kind].label:lower())
+                ns.Gear:EquipMany(plan, "Restore")
+            end
+        end
+    else
+        return false
+    end
+    return true
+end
+
+-- A whole-set swap can overwrite slots a trinket/weapon rule is holding. Treat
+-- the new set's items as the ones to go back to, and put the rule's items on again.
+ns:RegisterCallback("SET_EQUIPPED", function()
+    if not (ns.db and ns.db.options.rulesEnabled) then return end
+    for _, ch in pairs(state.partial) do
+        if ch.activeRuleID and ch.plan then
+            local redo = {}
+            for slot, itemID in pairs(ch.plan) do
+                local worn = GetInventoryItemID("player", slot)
+                if worn ~= itemID then
+                    ch.returnItems[slot] = worn or false
+                    redo[slot] = itemID
+                end
+            end
+            if next(redo) then ns.Gear:EquipMany(redo, "Re-apply") end
+        end
+    end
+end)
 
 function Rules:Evaluate()
     if not (ns.char and ns.db) then return end
     if not ns.db.options.rulesEnabled then
         state.activeRuleID = nil
+        state.partial.trinket.activeRuleID, state.partial.weapon.activeRuleID = nil, nil
         return
     end
+    local changed = self:EvaluateSet()
+    if evaluatePartial("trinket") then changed = true end
+    if evaluatePartial("weapon") then changed = true end
+    if changed then ns:Fire("RULE_STATE_CHANGED") end
+end
 
-    local match = self:FindMatch()
+function Rules:EvaluateSet()
+    local match = self:FindMatch("set")
     local matchID = match and match.id
 
-    if matchID == state.activeRuleID then return end  -- nothing changed
+    if matchID == state.activeRuleID and not state.reapply then return false end  -- nothing changed
 
     local reapply = state.reapply   -- a just-saved active rule: keep the original return set
     state.reapply = nil
@@ -183,9 +289,9 @@ function Rules:Evaluate()
             ns.Sets:Equip(back, "rule ended")
         end
     else
-        return
+        return false
     end
-    ns:Fire("RULE_STATE_CHANGED")
+    return true
 end
 
 -- Debounce bursts of events into one evaluation.
@@ -206,6 +312,10 @@ function Rules:PrintStatus()
         active and ("|cffffd100" .. active.name .. "|r") or "none")
     if state.returnSetName then
         ns:Print("Will return to '%s' when it ends.", state.returnSetName)
+    end
+    for kind, ch in pairs(state.partial) do
+        local r = ch.activeRuleID and self:Get(ch.activeRuleID)
+        if r then ns:Print("Active %s rule: |cffffd100%s|r.", kind, r.name) end
     end
     if ns:IsQueued("equip") then ns:Print("A gear swap is waiting for combat to end.") end
     if ns:IsQueued("bars") then ns:Print("A bar load is waiting for combat to end.") end
