@@ -20,8 +20,8 @@ local BUTTON = 36
 local GAP = 4
 local PAD = 4
 local GRIP_WIDTH = 14
-local FLYOUT_BUTTON = 32
-local FLYOUT_COLUMNS = 8
+local FLYOUT_ROW = 28
+local FLYOUT_WIDTH = 230
 local DEFAULT_ICON = "Interface\\Icons\\INV_Chest_Plate16"
 
 -- Display order on the bar, and labels for Options.
@@ -41,7 +41,7 @@ for _, s in ipairs(Bar.SLOTS) do SLOT_INFO[s[1]] = { label = s[2], name = s[3] }
 local OFF_HAND, MAIN_HAND = 17, 16
 
 local bar, grip, flyout
-local armoryButton
+local armoryButton, settingsButton
 local slotButtons = {}   -- [invSlot] = button
 
 local function opts() return ns.db.options.armoryBar end
@@ -64,32 +64,59 @@ end
 
 local function hideFlyout()
     if flyout then flyout:Hide(); flyout.owner = nil end
+    GameTooltip_Hide()
 end
 
-local function flyoutButton(i)
+-- Tooltips go beside the list, never over it: to its right, or to its left
+-- when there isn't room on the right. Item comparisons show like a bag tooltip.
+local function placeTooltip(anchorRow, fill)
+    GameTooltip:SetOwner(flyout, "ANCHOR_NONE")
+    GameTooltip:ClearAllPoints()
+    local right = flyout:GetRight() or 0
+    local roomRight = right * flyout:GetEffectiveScale() + 320 < UIParent:GetWidth() * UIParent:GetEffectiveScale()
+    local vPoint = flyoutUp() and "BOTTOM" or "TOP"
+    if roomRight then
+        GameTooltip:SetPoint(vPoint .. "LEFT", anchorRow or flyout, vPoint .. "RIGHT", anchorRow and (PAD + 4) or 4, 0)
+    else
+        GameTooltip:SetPoint(vPoint .. "RIGHT", anchorRow or flyout, vPoint .. "LEFT", anchorRow and -(PAD + 4) or -4, 0)
+    end
+    fill(GameTooltip)
+    GameTooltip:Show()
+    if GameTooltip_ShowCompareItem then pcall(GameTooltip_ShowCompareItem, GameTooltip) end
+end
+Bar.PlaceTooltip = placeTooltip
+
+-- One row per choice: icon + name, Loadout-style.
+local function flyoutRow(i)
     local b = flyout.buttons[i]
     if b then return b end
     b = CreateFrame("Button", nil, flyout)
-    b:SetSize(FLYOUT_BUTTON, FLYOUT_BUTTON)
+    b:SetSize(FLYOUT_WIDTH - PAD * 2, FLYOUT_ROW)
     b.border = b:CreateTexture(nil, "BACKGROUND")
-    b.border:SetAllPoints()
+    b.border:SetSize(FLYOUT_ROW, FLYOUT_ROW)
+    b.border:SetPoint("LEFT")
     b.icon = b:CreateTexture(nil, "ARTWORK")
-    b.icon:SetPoint("TOPLEFT", 1, -1)
-    b.icon:SetPoint("BOTTOMRIGHT", -1, 1)
+    b.icon:SetPoint("TOPLEFT", b.border, "TOPLEFT", 1, -1)
+    b.icon:SetPoint("BOTTOMRIGHT", b.border, "BOTTOMRIGHT", -1, 1)
     b.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    b.text = W.Label(b, "", "GameFontHighlight")
+    b.text:SetPoint("LEFT", b.border, "RIGHT", 8, 0)
+    b.text:SetPoint("RIGHT", -4, 0)
+    b.text:SetWordWrap(false)
     local hl = b:CreateTexture(nil, "HIGHLIGHT")
-    hl:SetAllPoints(b.icon)
-    hl:SetColorTexture(1, 1, 1, 0.25)
+    hl:SetAllPoints()
+    hl:SetColorTexture(1, 1, 1, 0.12)
     b:SetScript("OnClick", function(self)
         if self.onClick then self.onClick() end
         hideFlyout()
     end)
     b:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, flyoutUp() and "ANCHOR_TOP" or "ANCHOR_BOTTOM")
-        if self.tooltip then self.tooltip(GameTooltip) end
-        GameTooltip:Show()
+        if self.tooltip then placeTooltip(self, self.tooltip) end
     end)
-    b:SetScript("OnLeave", GameTooltip_Hide)
+    b:SetScript("OnLeave", function()
+        -- back to the owner's tooltip (e.g. the equipped item) while the list stays open
+        if flyout.ownerTooltip then placeTooltip(nil, flyout.ownerTooltip) else GameTooltip_Hide() end
+    end)
     ns.Skin:Apply("SquareIcon", b.icon, b)
     flyout.buttons[i] = b
     return b
@@ -102,14 +129,14 @@ local function buildFlyout()
     flyout:EnableMouse(true)
     flyout.bg = flyout:CreateTexture(nil, "BACKGROUND")
     flyout.bg:SetAllPoints()
-    flyout.bg:SetColorTexture(0, 0, 0, 0.8)
+    flyout.bg:SetColorTexture(0, 0, 0, 0.85)
     flyout.empty = W.Label(flyout, "", "GameFontDisableSmall")
     flyout.empty:SetPoint("CENTER")
     flyout.buttons = {}
     flyout:Hide()
     ns.Skin:Apply("Panel", flyout)
 
-    -- Close shortly after the mouse leaves both the bar button and the flyout.
+    -- Close shortly after the mouse leaves both the bar button and the list.
     local away = 0
     flyout:SetScript("OnUpdate", function(self, dt)
         if self:IsMouseOver() or (self.owner and self.owner:IsMouseOver()) then
@@ -121,51 +148,57 @@ local function buildFlyout()
     end)
 end
 
--- getEntries() returns { icon, quality, selected, tooltip = fn(tt), onClick = fn } items.
-local function showFlyout(owner, getEntries, emptyText)
+-- getEntries() returns { icon, name, quality, selected, tooltip = fn(tt), onClick = fn } items.
+-- ownerTooltip (optional) fills the tooltip shown beside the list while hovering the bar button.
+local function showFlyout(owner, getEntries, emptyText, ownerTooltip)
     if not flyout then buildFlyout() end
-    flyout.owner, flyout.getEntries, flyout.emptyText = owner, getEntries, emptyText
+    flyout.owner, flyout.getEntries, flyout.emptyText, flyout.ownerTooltip = owner, getEntries, emptyText, ownerTooltip
     local entries = getEntries()
     local n = #entries
-    local cols = math.max(1, math.min(n, FLYOUT_COLUMNS))
-    local rows = math.max(1, math.ceil(n / FLYOUT_COLUMNS))
-    local scale = bar:GetEffectiveScale() / UIParent:GetEffectiveScale()
-    flyout:SetScale(scale)
+    flyout:SetScale(bar:GetEffectiveScale() / UIParent:GetEffectiveScale())
+    local up = flyoutUp()
     for i, e in ipairs(entries) do
-        local b = flyoutButton(i)
+        local b = flyoutRow(i)
         b.icon:SetTexture(e.icon or 134400)   -- 134400 = question mark
         local r, g, bl = 0.15, 0.15, 0.15
-        if e.selected then
-            r, g, bl = 0.25, 1, 0.25
-        elseif e.quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[e.quality] then
+        local tr, tg, tb = 1, 1, 1
+        if e.quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[e.quality] then
             local c = ITEM_QUALITY_COLORS[e.quality]
-            r, g, bl = c.r, c.g, c.b
+            r, g, bl, tr, tg, tb = c.r, c.g, c.b, c.r, c.g, c.b
         end
+        if e.selected then r, g, bl, tr, tg, tb = 0.25, 1, 0.25, 0.25, 1, 0.25 end
         b.border:SetColorTexture(r, g, bl, 1)
+        b.text:SetText(e.name or "")
+        b.text:SetTextColor(tr, tg, tb)
         b.tooltip, b.onClick = e.tooltip, e.onClick
         b:ClearAllPoints()
-        local col, row = (i - 1) % FLYOUT_COLUMNS, math.floor((i - 1) / FLYOUT_COLUMNS)
-        b:SetPoint("TOPLEFT", PAD + col * (FLYOUT_BUTTON + GAP), -PAD - row * (FLYOUT_BUTTON + GAP))
+        -- first entry sits next to the bar; the list grows away from it
+        if up then
+            b:SetPoint("BOTTOMLEFT", PAD, PAD + (i - 1) * (FLYOUT_ROW + 2))
+        else
+            b:SetPoint("TOPLEFT", PAD, -PAD - (i - 1) * (FLYOUT_ROW + 2))
+        end
         b:Show()
     end
     for i = n + 1, #flyout.buttons do flyout.buttons[i]:Hide() end
     flyout.empty:SetText(n == 0 and (emptyText or "") or "")
-    local width = n == 0 and 150 or (PAD * 2 + cols * FLYOUT_BUTTON + (cols - 1) * GAP)
-    flyout:SetSize(width, PAD * 2 + rows * FLYOUT_BUTTON + (rows - 1) * GAP)
+    local rows = math.max(1, n)
+    flyout:SetSize(FLYOUT_WIDTH, PAD * 2 + rows * FLYOUT_ROW + (rows - 1) * 2)
     flyout:ClearAllPoints()
-    if flyoutUp() then
+    if up then
         flyout:SetPoint("BOTTOMLEFT", owner, "TOPLEFT", 0, GAP)
     else
         flyout:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -GAP)
     end
     flyout:Show()
+    if ownerTooltip then placeTooltip(nil, ownerTooltip) else GameTooltip_Hide() end
 end
 
 local function setEntries()
     local entries = {}
     for _, set in ipairs(ns.Sets:GetAll()) do
         table.insert(entries, {
-            icon = set.icon, selected = set.isEquipped,
+            icon = set.icon, name = set.name, selected = set.isEquipped,
             tooltip = function(tt)
                 tt:SetText(set.name)
                 local c = ns.Bank:Summarize(set.id)
@@ -184,6 +217,7 @@ local function slotEntries(invSlot)
     for _, item in ipairs(Bar:GetCandidates(invSlot)) do
         table.insert(entries, {
             icon = C_Item.GetItemIconByID(item.itemID),
+            name = C_Item.GetItemNameByID(item.itemID),
             quality = C_Item.GetItemQualityByID(item.itemID),
             tooltip = function(tt)
                 if item.bag then
@@ -226,7 +260,7 @@ end
 local function createArmoryButton()
     local b = CreateFrame("Button", "TrepArmoryBarSets", bar)
     decorate(b)
-    b:SetScript("OnClick", function() ns.UI:Toggle() end)
+    b:SetScript("OnClick", function() ns.UI:Open(1) end)
     return b
 end
 
@@ -240,16 +274,19 @@ local function createSlotButton(invSlot)
     b.cooldown = CreateFrame("Cooldown", nil, b, "CooldownFrameTemplate")
     b.cooldown:SetAllPoints(b.icon)
     b:HookScript("OnEnter", function(self)
-        showFlyout(self, function() return slotEntries(invSlot) end, "Nothing else in your bags fits this slot")
-        GameTooltip:SetOwner(self, flyoutUp() and "ANCHOR_BOTTOM" or "ANCHOR_TOP")
-        if GetInventoryItemID("player", invSlot) then
-            GameTooltip:SetInventoryItem("player", invSlot)
-        else
-            GameTooltip:SetText(SLOT_INFO[invSlot].label .. " (empty)")
-        end
-        GameTooltip:Show()
+        -- the list of alternatives, with the equipped item's tooltip beside it (not over it)
+        showFlyout(self, function() return slotEntries(invSlot) end, "Nothing else in your bags fits",
+            function(tt)
+                if GetInventoryItemID("player", invSlot) then
+                    tt:SetInventoryItem("player", invSlot)
+                else
+                    tt:SetText(SLOT_INFO[invSlot].label .. " (empty)")
+                end
+            end)
     end)
-    b:HookScript("OnLeave", GameTooltip_Hide)
+    b:HookScript("OnLeave", function()
+        if not (flyout and flyout:IsShown()) then GameTooltip_Hide() end
+    end)
     return b
 end
 
@@ -320,6 +357,12 @@ local function doLayout()
     local visible = Bar:VisibleSlots()
     local shown = {}
     local x = PAD
+    settingsButton:SetShown(o.settingsButton)
+    if o.settingsButton then
+        settingsButton:ClearAllPoints()
+        settingsButton:SetPoint("LEFT", bar, "LEFT", x, 0)
+        x = x + BUTTON + GAP
+    end
     armoryButton:ClearAllPoints()
     armoryButton:SetPoint("LEFT", bar, "LEFT", x, 0)
     x = x + BUTTON + GAP
@@ -418,12 +461,17 @@ function Bar:Build()
     armoryButton = createArmoryButton()
     armoryButton:SetScript("OnEnter", function(btn)
         showFlyout(btn, setEntries, "No Equipment Manager sets")
-        GameTooltip:SetOwner(btn, flyoutUp() and "ANCHOR_BOTTOM" or "ANCHOR_TOP")
-        GameTooltip:SetText("Equipment Sets")
-        GameTooltip:AddLine("Pick a set above to equip it. Click to open TrepArmory.", 1, 1, 1, true)
-        GameTooltip:Show()
     end)
-    armoryButton:SetScript("OnLeave", GameTooltip_Hide)
+    armoryButton:SetScript("OnLeave", function()
+        if not (flyout and flyout:IsShown()) then GameTooltip_Hide() end
+    end)
+
+    -- Settings button (left of the sets button); can be turned off in the Armory Bar tab.
+    settingsButton = CreateFrame("Button", "TrepArmoryBarSettings", bar)
+    decorate(settingsButton)
+    settingsButton.icon:SetTexture("Interface\\Icons\\INV_Misc_Gear_01")
+    settingsButton:SetScript("OnClick", function() ns.UI:Toggle() end)
+    W.Tooltip(settingsButton, "TrepArmory", "Open the TrepArmory window.")
 end
 
 ---------------------------------------------------------------------------
@@ -450,7 +498,7 @@ function panel:Build(parent)
     self.locked:SetPoint("TOPLEFT", 14, -58)
 
     local scaleLabel = W.Label(p, "Scale", "GameFontHighlightSmall")
-    scaleLabel:SetPoint("TOPLEFT", 20, -94)
+    scaleLabel:SetPoint("TOPLEFT", 20, -120)
     self.scale = W.Dropdown(p, 100, "100%", function(_, root)
         for _, sc in ipairs(SCALES) do
             root:CreateRadio(("%d%%"):format(sc * 100),
@@ -461,21 +509,25 @@ function panel:Build(parent)
     end)
     self.scale:SetPoint("LEFT", scaleLabel, "RIGHT", 12, 0)
 
+    self.settingsBtn = W.Check(p, "Settings button (opens TrepArmory)", function(v)
+        opts().settingsButton = v and true or false; changed()
+    end)
+    self.settingsBtn:SetPoint("TOPLEFT", 14, -84)
     self.offhand = W.Check(p, "Always show the off-hand slot", function(v)
         opts().alwaysOffhand = v and true or false; changed()
     end)
-    self.offhand:SetPoint("TOPLEFT", 14, -124)
+    self.offhand:SetPoint("TOPLEFT", 14, -150)
     local offNote = W.Label(p, "Otherwise it's hidden while you wield a two-handed weapon.", "GameFontDisableSmall")
     offNote:SetPoint("TOPLEFT", self.offhand.Text, "BOTTOMLEFT", 0, -3)
     offNote:SetWidth(270)
 
     self.reset = W.Button(p, "Reset position", 110, function() opts().point = nil; changed() end)
-    self.reset:SetPoint("TOPLEFT", 20, -178)
+    self.reset:SetPoint("TOPLEFT", 20, -204)
 
     local help = W.Label(p, "Hover a button to pick from the sets or items that fit. Clicking a slot "
         .. "button uses that item (an on-use trinket, say). Trinkets and armor swapped in combat go on "
         .. "as soon as combat ends; weapons swap right away.", "GameFontDisableSmall")
-    help:SetPoint("TOPLEFT", 20, -214)
+    help:SetPoint("TOPLEFT", 20, -240)
     help:SetWidth(290)
 
     -- Right: which buttons are on the bar, grouped
@@ -514,6 +566,7 @@ function panel:Refresh()
     self.shown:SetChecked(o.shown)
     self.locked:SetChecked(o.locked)
     self.offhand:SetChecked(o.alwaysOffhand)
+    self.settingsBtn:SetChecked(o.settingsButton)
     self.scale:GenerateMenu()
     self.reset:SetEnabled(o.point ~= nil)
     for invSlot, c in pairs(self.slotChecks) do c:SetChecked(o.slots[invSlot] and true or false) end

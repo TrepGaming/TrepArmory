@@ -1272,9 +1272,34 @@ for _, msg in ipairs({ "BANK_STATE_CHANGED", "SETS_CHANGED", "BANK_JOB_CHANGED",
 end
 
 ---------------------------------------------------------------------------
--- TrepArmory button on the character sheet (outside its top-right corner)
+-- TrepArmory button on the character sheet (under its side tabs)
 ---------------------------------------------------------------------------
 local charButton
+
+-- Put the button under the lowest visible side tab (Character, Reputation,
+-- Skills...). Those tabs hang off the sheet's top-right edge, and skins such as
+-- EllesmereUI move them, so this is worked out each time the sheet opens.
+local function placeCharButton()
+    if not charButton then return end
+    local anchor, lowest
+    local sideTabs = CharacterFrame.ModeTabs and CharacterFrame.ModeTabs.Tabs
+    for _, tab in ipairs(sideTabs or {}) do
+        if tab:IsShown() then
+            local bottom = tab:GetBottom()
+            if bottom and (not lowest or bottom < lowest) then lowest, anchor = bottom, tab end
+        end
+    end
+    charButton:ClearAllPoints()
+    if anchor then
+        charButton:SetPoint("TOP", anchor, "BOTTOM", 0, -8)
+    else
+        -- below the side-tab area (Forever: 384px tall, starting 30px down)
+        charButton:SetPoint("TOPLEFT", CharacterFrame, "TOPRIGHT", 4, -420)
+    end
+    charButton:SetFrameStrata(CharacterFrame:GetFrameStrata())
+    charButton:SetFrameLevel(CharacterFrame:GetFrameLevel() + 20)
+end
+UI.PlaceCharButton = placeCharButton
 
 local function updateCharButton()
     if charButton then charButton:SetShown(ns.db.options.charButton) end
@@ -1283,8 +1308,12 @@ end
 local function addCharButton()
     if charButton or not CharacterFrame then return end
     charButton = CreateFrame("Button", "TrepArmoryCharacterButton", CharacterFrame)
-    charButton:SetSize(34, 34)
-    charButton:SetPoint("TOPLEFT", CharacterFrame, "TOPRIGHT", 2, -28)
+    charButton:SetSize(36, 36)
+    placeCharButton()
+    CharacterFrame:HookScript("OnShow", function()
+        placeCharButton()
+        C_Timer.After(0.2, placeCharButton)   -- after skins finish laying out the tabs
+    end)
     local border = charButton:CreateTexture(nil, "BACKGROUND")
     border:SetAllPoints()
     border:SetColorTexture(0.05, 0.05, 0.05, 0.9)

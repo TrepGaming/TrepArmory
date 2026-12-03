@@ -29,6 +29,7 @@ local ACCOUNT_DEFAULTS = {
             locked = false,         -- starts unlocked (drag handle showing) in the middle of the screen
             scale = 1,
             alwaysOffhand = false,  -- otherwise hidden while wielding a two-hander
+            settingsButton = true,  -- gear button left of the sets button, opens TrepArmory
             -- slots on the bar (false = removed); trinkets and weapons by default
             slots = { [13] = true, [14] = true, [16] = true, [17] = true },
             point = nil,            -- { point, relativePoint, x, y } once dragged

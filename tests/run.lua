@@ -76,6 +76,8 @@ function CreateFrame(kind, name, parent, template)
     rawset(f, "GetFrameLevel", function() return 5 end)
     rawset(f, "GetFrameStrata", function() return "MEDIUM" end)
     rawset(f, "GetCenter", function() return 500, 200 end)
+    rawset(f, "GetRight", function() return 600 end)
+    rawset(f, "GetBottom", function(self) return self._bottom end)
     rawset(f, "GetEffectiveScale", function() return 1 end)
     rawset(f, "IsMouseOver", function() return false end)
     rawset(f, "SetScale", function(self, v) self._scale = v end)
@@ -113,7 +115,13 @@ local timers, tickers = {}, {}
 DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) table.insert(W.chat, m) end }
 UIParent = proxy(); rawset(UIParent, "GetHeight", function() return 800 end)
 rawset(UIParent, "GetEffectiveScale", function() return 1 end);
-rawset(UIParent, "GetChildren", function() return unpack(uiChildren) end); GameTooltip = proxy(); UISpecialFrames = {}; PaperDollFrame = proxy(); SlashCmdList = {}
+rawset(UIParent, "GetChildren", function() return unpack(uiChildren) end);
+rawset(UIParent, "GetWidth", function() return 1600 end);
+GameTooltip = proxy(); UISpecialFrames = {}; PaperDollFrame = proxy(); SlashCmdList = {}
+rawset(GameTooltip, "SetPoint", function(self, ...) self._point = { ... } end)
+rawset(GameTooltip, "ClearAllPoints", function() end)
+rawset(GameTooltip, "Show", function(self) self._shown = true end)
+rawset(GameTooltip, "SetOwner", function(self, owner, anchor) self._owner, self._anchor = owner, anchor end)
 function GameTooltip_Hide() end
 function StaticPopup_ShowGenericConfirmation(_, cb) cb() end   -- auto-accept
 StaticPopupDialogs = {}; OKAY = "Okay"
@@ -387,6 +395,12 @@ for _, file in ipairs({ "Core.lua", "Skin.lua", "Widgets.lua", "Sets.lua", "Bars
 end
 
 CharacterFrame = CreateFrame("Frame", "CharacterFrame")
+CharacterFrame.ModeTabs = { Tabs = {} }
+for i = 1, 3 do
+    local t = CreateFrame("Frame"); t:Show(); t._bottom = 500 - i * 60
+    CharacterFrame.ModeTabs.Tabs[i] = t
+end
+CharacterFrame.ModeTabs.Tabs[3]:Hide()   -- e.g. a tab this character doesn't have
 local RAID = addSet("Raid", { [1] = 1001, [5] = 1005, [13] = 1013 })
 local RIDING = addSet("Riding", { [13] = 2013 })
 local CAT = addSet("Cat", { [1] = 1001 })   -- shares its head piece with Raid
@@ -805,6 +819,33 @@ SlashCmdList.TREPARMORY("bar")
 check(not TrepArmoryBar:IsShown(), "/ta bar hides it")
 SlashCmdList.TREPARMORY("bar")
 check(TrepArmoryBar:IsShown(), "/ta bar shows it again")
+
+-- hover: Loadout-style list, tooltip beside it (not over it)
+W.worn[13] = 3001; bag(0).items[30] = 3003; bag(0).size = 40
+TrepArmoryBarSlot14._scripts.OnEnter(TrepArmoryBarSlot14)
+local fly = TrepArmoryBarFlyout
+check(fly and fly:IsShown(), "hovering a slot opens the list")
+local row1 = fly.buttons[1]
+check(row1 ~= nil and row1:IsShown(), "the list has a row for the bag trinket")
+check(GameTooltip._owner == fly and GameTooltip._point and GameTooltip._point[2] == fly
+    and GameTooltip._point[3]:find("RIGHT"), "equipped item's tooltip sits beside the list, not over the button")
+row1._scripts.OnEnter(row1)
+check(GameTooltip._point[2] == row1 and GameTooltip._point[1]:find("LEFT") and GameTooltip._point[3]:find("RIGHT"),
+    "hovering a list entry puts its tooltip to the right of that entry")
+TrepArmoryBarSets._scripts.OnEnter(TrepArmoryBarSets)
+check(fly.buttons[1]:IsShown(), "hovering the sets button lists the sets")
+
+-- settings button: on by default, left of the sets button, can be turned off
+check(ns.db.options.armoryBar.settingsButton == true and TrepArmoryBarSettings:IsShown()
+    and TrepArmoryBarSets._point[4] > TrepArmoryBarSettings._point[4], "settings button shows left of the sets button")
+ns.db.options.armoryBar.settingsButton = false; ns:Fire("ARMORYBAR_CHANGED")
+check(not TrepArmoryBarSettings:IsShown() and TrepArmoryBarSets._point[4] == 4, "settings button can be turned off")
+ns.db.options.armoryBar.settingsButton = true; ns:Fire("ARMORYBAR_CHANGED")
+
+-- character sheet button sits under the lowest visible side tab
+ns.UI.PlaceCharButton()
+check(TrepArmoryCharacterButton._point[2] == CharacterFrame.ModeTabs.Tabs[2]
+    and TrepArmoryCharacterButton._point[1] == "TOP", "character sheet button goes under the lowest visible side tab")
 
 -- bank panel equip
 local bankRow = TrepArmoryBankPanel.rows and TrepArmoryBankPanel.rows[1]
