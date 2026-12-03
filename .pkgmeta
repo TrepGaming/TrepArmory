@@ -1,0 +1,7 @@
+package-as: TrepArmory
+
+ignore:
+  - tests
+  - .luacheckrc
+  - README.md
+  - CHANGELOG.md

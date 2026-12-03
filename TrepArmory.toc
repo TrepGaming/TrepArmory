@@ -1,0 +1,17 @@
+## Interface: 16001
+## Title: TrepArmory
+## Notes: Ties action bar layouts and conditional auto-equip rules to Blizzard Equipment Manager sets.
+## Author: TrepGaming
+## Version: @project-version@
+## SavedVariables: TrepArmoryDB
+## SavedVariablesPerCharacter: TrepArmoryCharDB
+## IconTexture: Interface\Icons\INV_Chest_Plate16
+## Category: Inventory
+## AddonCompartmentFunc: TrepArmory_OnCompartmentClick
+
+Core.lua
+Sets.lua
+Bars.lua
+Conditions.lua
+Rules.lua
+UI.lua

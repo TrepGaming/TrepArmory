@@ -1,0 +1,120 @@
+-- TrepArmory: Conditions
+-- Each condition answers "is this true right now?". A rule holds a list of
+-- { key = "...", negate = bool, arg = ... } entries, all of which must pass.
+
+local _, ns = ...
+local Conditions = {}
+ns.Conditions = Conditions
+
+local list, byKey = {}, {}
+
+-- argType: nil (no argument), "number", "text", "lua"
+local function register(key, label, argType, eval, argHint)
+    local def = { key = key, label = label, argType = argType, eval = eval, argHint = argHint }
+    table.insert(list, def)
+    byKey[key] = def
+end
+
+local function instanceType()
+    local inInstance, kind = IsInInstance()
+    return inInstance and kind or "none"
+end
+
+local function zoneMatches(arg)
+    if not arg or arg == "" then return false end
+    local names = {
+        (GetRealZoneText() or ""):lower(),
+        (GetZoneText() or ""):lower(),
+        (GetSubZoneText() or ""):lower(),
+        (GetMinimapZoneText() or ""):lower(),
+    }
+    for want in arg:gmatch("[^,]+") do
+        want = want:gsub("^%s+", ""):gsub("%s+$", ""):lower()
+        if want ~= "" then
+            for _, have in ipairs(names) do
+                if have == want then return true end
+            end
+        end
+    end
+    return false
+end
+
+register("mounted",     "Mounted",               nil, function() return IsMounted() end)
+register("swimming",    "Swimming",              nil, function() return IsSwimming() end)
+register("combat",      "In combat",             nil, function() return UnitAffectingCombat("player") end)
+register("resting",     "Resting (inn or city)", nil, function() return IsResting() end)
+register("group",       "In a group",            nil, function() return IsInGroup() end)
+register("raidgroup",   "In a raid group",       nil, function() return IsInRaid() end)
+register("dungeon",     "In a dungeon",          nil, function() return instanceType() == "party" end)
+register("raid",        "In a raid instance",    nil, function() return instanceType() == "raid" end)
+register("battleground","In a battleground",     nil, function() return instanceType() == "pvp" end)
+register("arena",       "In an arena",           nil, function() return instanceType() == "arena" end)
+register("form", "Stance / form #", "number",
+    function(arg) return tonumber(arg) ~= nil and GetShapeshiftForm() == tonumber(arg) end,
+    "0 = none, 1+ = stance bar position")
+register("specgroup", "Talent group", "number",
+    function(arg)
+        return tonumber(arg) ~= nil and C_SpecializationInfo.GetActiveSpecGroup() == tonumber(arg)
+    end,
+    "1 = primary, 2 = secondary")
+register("zone", "Zone / subzone", "text", zoneMatches, "exact name, comma-separated for several")
+register("lua", "Lua test", "lua", nil, "expression, e.g. UnitLevel('player') < 60")
+
+---------------------------------------------------------------------------
+-- Lua tests are compiled once and cached. Errors (including touching a
+-- Midnight "secret" value in combat) count as false rather than breaking.
+---------------------------------------------------------------------------
+local compiled = {}
+
+function Conditions:Compile(code)
+    if compiled[code] ~= nil then return compiled[code] end
+    local fn, err = loadstring("return " .. code, "TrepArmory rule")
+    if not fn then fn, err = loadstring(code, "TrepArmory rule") end
+    compiled[code] = fn or false
+    return fn or false, err
+end
+
+byKey.lua.eval = function(arg)
+    if not arg or arg == "" then return false end
+    local fn = Conditions:Compile(arg)
+    if not fn then return false end
+    local ok, result = pcall(fn)
+    if not ok then
+        ns:Debug("Lua test error: %s", tostring(result))
+        return false
+    end
+    -- A secret boolean can't be tested by addon code; treat it as false.
+    if issecretvalue and issecretvalue(result) then return false end
+    return result and true or false
+end
+
+---------------------------------------------------------------------------
+-- Public
+---------------------------------------------------------------------------
+function Conditions:All() return list end
+function Conditions:Get(key) return byKey[key] end
+
+-- Evaluates one { key, negate, arg } entry. Unknown keys fail closed.
+function Conditions:Check(cond)
+    local def = byKey[cond.key]
+    if not def then return false end
+    local ok, value = pcall(def.eval, cond.arg)
+    if not ok then
+        ns:Debug("Condition '%s' errored: %s", cond.key, tostring(value))
+        return false
+    end
+    value = value and true or false
+    if cond.negate then return not value end
+    return value
+end
+
+function Conditions:Describe(cond)
+    local def = byKey[cond.key]
+    if not def then return "?" .. tostring(cond.key) end
+    local text = def.label
+    if def.argType and cond.arg and cond.arg ~= "" then
+        text = text .. " = " .. tostring(cond.arg)
+    end
+    if cond.negate then text = "not " .. text end
+    return text
+end

@@ -1,0 +1,224 @@
+-- TrepArmory: Core
+-- Namespace, saved variables, event dispatch, and the out-of-combat queue.
+
+local ADDON_NAME, ns = ...
+_G.TrepArmory = ns
+
+ns.name = ADDON_NAME
+ns.version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON_NAME, "Version") or "dev"
+
+local ACCOUNT_DEFAULTS = {
+    dbVersion = 1,
+    options = {
+        rulesEnabled = true,        -- run the conditional auto-equip engine
+        restorePrevious = true,     -- when no rule matches any more, re-equip what was worn before
+        clearEmptySlots = true,     -- loading a bar layout empties slots that were empty when it was saved
+        useHighestRank = true,      -- place the highest known rank of a saved spell
+        snapshotOnSave = false,     -- saving a set in the Equipment Manager also saves the current bars to it
+        announce = true,            -- chat messages when sets/bars change automatically
+    },
+}
+
+local CHAR_DEFAULTS = {
+    dbVersion = 1,
+    links = {},     -- [equipmentSetID] = { name = setName, bars = layout|nil, loadBars = bool }
+    rules = {},     -- ordered list; first match wins
+    nextRuleID = 1,
+}
+
+local function applyDefaults(target, defaults)
+    for k, v in pairs(defaults) do
+        if target[k] == nil then
+            if type(v) == "table" then
+                target[k] = {}
+                applyDefaults(target[k], v)
+            else
+                target[k] = v
+            end
+        elseif type(v) == "table" and type(target[k]) == "table" then
+            applyDefaults(target[k], v)
+        end
+    end
+end
+ns.applyDefaults = applyDefaults
+
+---------------------------------------------------------------------------
+-- Output
+---------------------------------------------------------------------------
+local PREFIX = "|cff4fc3f7TrepArmory|r: "
+
+function ns:Print(fmt, ...)
+    local msg = select("#", ...) > 0 and fmt:format(...) or fmt
+    DEFAULT_CHAT_FRAME:AddMessage(PREFIX .. msg)
+end
+
+function ns:Announce(fmt, ...)
+    if self.db and self.db.options.announce then
+        self:Print(fmt, ...)
+    end
+end
+
+function ns:Debug(fmt, ...)
+    if self.debug then
+        self:Print("|cff888888" .. fmt .. "|r", ...)
+    end
+end
+
+---------------------------------------------------------------------------
+-- Events: multiple handlers per event, registered by module.
+---------------------------------------------------------------------------
+local eventFrame = CreateFrame("Frame")
+local handlers = {}
+
+function ns:On(event, fn)
+    if not handlers[event] then
+        handlers[event] = {}
+        eventFrame:RegisterEvent(event)
+    end
+    table.insert(handlers[event], fn)
+end
+
+eventFrame:SetScript("OnEvent", function(_, event, ...)
+    local list = handlers[event]
+    if not list then return end
+    for i = 1, #list do
+        local ok, err = pcall(list[i], event, ...)
+        if not ok then
+            geterrorhandler()(err)
+        end
+    end
+end)
+
+-- Simple internal message bus so the UI can refresh when data changes.
+local callbacks = {}
+function ns:RegisterCallback(name, fn)
+    callbacks[name] = callbacks[name] or {}
+    table.insert(callbacks[name], fn)
+end
+
+function ns:Fire(name, ...)
+    local list = callbacks[name]
+    if not list then return end
+    for i = 1, #list do
+        list[i](...)
+    end
+end
+
+---------------------------------------------------------------------------
+-- Out-of-combat queue. Keyed so a newer request replaces an older one
+-- (e.g. two equips queued during one fight: only the last one runs).
+---------------------------------------------------------------------------
+local queue, queueOrder = {}, {}
+
+function ns:InCombat()
+    return InCombatLockdown()
+end
+
+-- Runs fn now if possible, otherwise when combat ends. Returns true if it ran now.
+function ns:RunOutOfCombat(key, fn)
+    if not InCombatLockdown() then
+        fn()
+        return true
+    end
+    if not queue[key] then
+        table.insert(queueOrder, key)
+    end
+    queue[key] = fn
+    self:Debug("Queued '%s' until combat ends.", key)
+    self:Fire("QUEUE_CHANGED")
+    return false
+end
+
+function ns:IsQueued(key)
+    return queue[key] ~= nil
+end
+
+ns:On("PLAYER_REGEN_ENABLED", function()
+    local order = queueOrder
+    local pending = queue
+    queue, queueOrder = {}, {}
+    for _, key in ipairs(order) do
+        local fn = pending[key]
+        if fn then
+            local ok, err = pcall(fn)
+            if not ok then geterrorhandler()(err) end
+        end
+    end
+    ns:Fire("QUEUE_CHANGED")
+end)
+
+---------------------------------------------------------------------------
+-- Init
+---------------------------------------------------------------------------
+ns:On("ADDON_LOADED", function(_, name)
+    if name ~= ADDON_NAME then return end
+    TrepArmoryDB = TrepArmoryDB or {}
+    TrepArmoryCharDB = TrepArmoryCharDB or {}
+    applyDefaults(TrepArmoryDB, ACCOUNT_DEFAULTS)
+    applyDefaults(TrepArmoryCharDB, CHAR_DEFAULTS)
+    ns.db = TrepArmoryDB
+    ns.char = TrepArmoryCharDB
+    ns:Fire("DB_READY")
+end)
+
+ns:On("PLAYER_LOGIN", function()
+    ns:Fire("LOGIN")
+end)
+
+---------------------------------------------------------------------------
+-- Slash commands
+---------------------------------------------------------------------------
+local function trim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
+
+local HELP = {
+    "/ta  -  open or close the TrepArmory window",
+    "/ta save <set>  -  save your current action bars to an Equipment Manager set",
+    "/ta load <set>  -  load the bars saved on a set (without changing gear)",
+    "/ta equip <set>  -  equip a set (bars follow if it has any)",
+    "/ta rules on|off  -  turn automatic rule swaps on or off",
+    "/ta status  -  show which rule is active and what is queued",
+}
+
+SLASH_TREPARMORY1 = "/treparmory"
+SLASH_TREPARMORY2 = "/ta"
+SlashCmdList.TREPARMORY = function(msg)
+    msg = trim(msg or "")
+    local cmd, rest = msg:match("^(%S*)%s*(.-)$")
+    cmd = (cmd or ""):lower()
+
+    if cmd == "" then
+        ns.UI:Toggle()
+    elseif cmd == "save" or cmd == "load" or cmd == "equip" then
+        local setID = ns.Sets:FindID(rest)
+        if not setID then
+            ns:Print("No Equipment Manager set named '%s'.", rest)
+            return
+        end
+        if cmd == "save" then
+            ns.Sets:SaveBars(setID)
+        elseif cmd == "load" then
+            ns.Sets:LoadBars(setID)
+        else
+            ns.Sets:Equip(setID, "slash command")
+        end
+    elseif cmd == "rules" then
+        local arg = rest:lower()
+        if arg == "on" then
+            ns.db.options.rulesEnabled = true
+        elseif arg == "off" then
+            ns.db.options.rulesEnabled = false
+        else
+            ns.db.options.rulesEnabled = not ns.db.options.rulesEnabled
+        end
+        ns:Print("Automatic rules %s.", ns.db.options.rulesEnabled and "|cff00ff00on|r" or "|cffff4040off|r")
+        ns.Rules:RequestEvaluate()
+        ns:Fire("OPTIONS_CHANGED")
+    elseif cmd == "status" then
+        ns.Rules:PrintStatus()
+    elseif cmd == "debug" then
+        ns.debug = not ns.debug
+        ns:Print("Debug %s.", ns.debug and "on" or "off")
+    else
+        for _, line in ipairs(HELP) do ns:Print(line) end
+    end
+end
