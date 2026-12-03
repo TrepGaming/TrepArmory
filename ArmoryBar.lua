@@ -466,7 +466,7 @@ function panel:Build(parent)
     end)
     self.offhand:SetPoint("TOPLEFT", 14, -124)
     local offNote = W.Label(p, "Otherwise it's hidden while you wield a two-handed weapon.", "GameFontDisableSmall")
-    offNote:SetPoint("TOPLEFT", self.offhand, "BOTTOMLEFT", 26, 2)
+    offNote:SetPoint("TOPLEFT", self.offhand.Text, "BOTTOMLEFT", 0, -3)
     offNote:SetWidth(270)
 
     self.reset = W.Button(p, "Reset position", 110, function() opts().point = nil; changed() end)
@@ -478,7 +478,7 @@ function panel:Build(parent)
     help:SetPoint("TOPLEFT", 20, -214)
     help:SetWidth(290)
 
-    -- Right: which buttons are on the bar
+    -- Right: which buttons are on the bar, grouped
     local col = 350
     local slotsHead = W.Label(p, "Buttons on the bar", "GameFontNormal")
     slotsHead:SetPoint("TOPLEFT", col, -10)
@@ -488,17 +488,24 @@ function panel:Build(parent)
     always:Disable()
 
     self.slotChecks = {}
-    for i, s in ipairs(Bar.SLOTS) do
-        local invSlot = s[1]
-        local c = W.Check(p, s[2], function(v)
-            opts().slots[invSlot] = v and true or false
-            changed()
-        end)
-        local column = (i - 1) % 2
-        local row = math.floor((i - 1) / 2)
-        c:SetPoint("TOPLEFT", col + column * 150, -60 - row * 24)
-        self.slotChecks[invSlot] = c
+    local function group(title, slots, x, y)
+        local h = W.Label(p, title, "GameFontNormalSmall")
+        h:SetPoint("TOPLEFT", x, y)
+        y = y - 18
+        for _, invSlot in ipairs(slots) do
+            local c = W.Check(p, SLOT_INFO[invSlot].label, function(v)
+                opts().slots[invSlot] = v and true or false
+                changed()
+            end)
+            c:SetPoint("TOPLEFT", x, y)
+            self.slotChecks[invSlot] = c
+            y = y - 23
+        end
+        return y - 8
     end
+    local y = group("Trinkets & weapons", { 13, 14, 16, 17, 18 }, col, -64)
+    group("Jewelry", { 2, 11, 12 }, col, y)
+    group("Armor", { 1, 3, 15, 5, 4, 19, 9, 10, 6, 7, 8 }, col + 165, -64)
 end
 
 function panel:Refresh()

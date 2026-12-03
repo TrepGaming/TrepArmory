@@ -35,6 +35,13 @@ function W.Check(parent, label, onClick)
     c:SetScript("OnClick", function(self) onClick(self:GetChecked()) end)
     Skin:Apply("Checkbox", c)
     Skin:Apply("Font", c.Text)
+    -- Keep a clear gap between box and label (the template's offset is ~1px,
+    -- which runs the text into EllesmereUI's flat checkbox).
+    c.Text:ClearAllPoints()
+    c.Text:SetPoint("LEFT", c, "RIGHT", 6, 0)
+    c.Text:SetJustifyH("LEFT")
+    -- clicking the label toggles too
+    c:SetHitRectInsets(0, -(tonumber(c.Text:GetStringWidth()) or 0) - 6, 0, 0)
     return c
 end
 

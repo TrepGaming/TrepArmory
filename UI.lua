@@ -963,7 +963,7 @@ function optionsPanel:Build(parent)
         c.Text:SetWidth(270)
         if desc then
             local d = Label(p, desc, "GameFontDisableSmall")
-            d:SetPoint("TOPLEFT", c, "BOTTOMLEFT", 26, 2)
+            d:SetPoint("TOPLEFT", c.Text, "BOTTOMLEFT", 0, -3)
             d:SetWidth(270)
             y = y - 54
         else
