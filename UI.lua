@@ -452,7 +452,7 @@ function rulesPanel:Build(parent)
         else
             local sets = ns.ItemSets:All(action)
             if #sets == 0 then
-                root:CreateTitle(("No %s sets yet: add one in the Item Sets tab"):format(action))
+                root:CreateTitle(("No %s sets yet: add one in the Trinket / Weapon Sets tab"):format(action))
             end
             for _, set in ipairs(sets) do
                 root:CreateRadio(set.name,
@@ -700,7 +700,9 @@ function itemSetsPanel:Build(parent)
         row.label:SetPoint("LEFT")
         row.label:SetWidth(80)
         row.item = Dropdown(row, 260, "Leave unchanged", function(_, root)
+            -- Blizzard runs this as soon as the dropdown exists, before any set is open.
             local d, slot = self.draft, row.invSlot
+            if not (d and slot) then return end
             root:CreateRadio("Leave unchanged",
                 function() return d.items[slot] == nil end,
                 function() d.items[slot] = nil; self:MarkDirty() end)
@@ -1099,8 +1101,8 @@ end
 ---------------------------------------------------------------------------
 local PANELS = {
     { "Sets", setsPanel },
+    { "Trinket / Weapon Sets", itemSetsPanel },
     { "Rules", rulesPanel },
-    { "Item Sets", itemSetsPanel },
     { "Action Bars", barsPanel },
     { "Armory Bar", ns.ArmoryBar.OptionsPanel },
     { "Options", optionsPanel },
@@ -1138,7 +1140,10 @@ function UI:CreateTab(parent, text, onClick)
         tab = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
         tab:SetText(text)
     end
-    tab:SetSize(104, 22)
+    -- sized to its label
+    local fs = tab:GetFontString()
+    local textWidth = fs and tonumber(fs:GetStringWidth()) or 0
+    tab:SetSize(math.max(72, textWidth + 28), 22)
     tab:SetScript("OnClick", onClick)
     return tab
 end
@@ -1168,7 +1173,11 @@ function UI:Build()
 
     for i, entry in ipairs(PANELS) do
         local tab = UI:CreateTab(frame, entry[1], function() UI:ShowPanel(i) end)
-        tab:SetPoint("TOPLEFT", 12 + (i - 1) * 108, -28)
+        if i == 1 then
+            tab:SetPoint("TOPLEFT", 12, -28)
+        else
+            tab:SetPoint("LEFT", tabs[i - 1], "RIGHT", 4, 0)
+        end
         tabs[i] = tab
         entry[2]:Build(body)
     end
@@ -1181,7 +1190,7 @@ function UI:Build()
         elapsed = elapsed + dt
         if elapsed > 0.5 then
             elapsed = 0
-            if UI.current == 2 then rulesPanel:RefreshMatch() end
+            if UI.current and PANELS[UI.current][2] == rulesPanel then rulesPanel:RefreshMatch() end
         end
     end)
 end

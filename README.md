@@ -13,7 +13,7 @@ Gear always lives in Blizzard's sets. TrepArmory stores only your rules and bar 
 
 | Where | What |
 |---|---|
-| `/ta`, the addon compartment button, or the **TrepArmory button** beside the character sheet | Window with the **Sets**, **Rules**, **Item Sets**, **Action Bars**, **Armory Bar** and **Options** tabs. It opens on **Sets**: every Equipment Manager set with its items, and a colored strip under each item showing where it is (equipped, bags, bank, missing). |
+| `/ta`, the addon compartment button, or the **TrepArmory button** beside the character sheet | Window with the **Sets**, **Trinket / Weapon Sets**, **Rules**, **Action Bars**, **Armory Bar** and **Options** tabs. It opens on **Sets**: every Equipment Manager set with its items, and a colored strip under each item showing where it is (equipped, bags, bank, missing). |
 | Armory Bar (always on screen) | Sets button + trinket and weapon slots; `/ta bar` shows/hides it, `/ta bar lock` / `unlock` |
 | Bank panel (opens with the bank) | Every set with **Equip** / **To Bank** / **To Bags** |
 | Character pane → Equipment Manager (bank open) | **To Bank** / **From Bank** under Blizzard's Equip / Save act on the selected set |
@@ -28,7 +28,7 @@ Gear always lives in Blizzard's sets. TrepArmory stores only your rules and bar 
 The **Rules** tab lists your rules on the left. The first match wins, and each row's arrows move a rule up or down. **New** and **Delete** are underneath. Selecting a rule opens it on the right:
 
 - **Name** and **Enabled**, plus a live *true right now* / *false right now* readout.
-- **Then**: *Equip a full set* (an Equipment Manager set), *Equip trinkets*, or *Equip weapons* (a set from the **Item Sets** tab).
+- **Then**: *Equip a full set* (an Equipment Manager set), *Equip trinkets*, or *Equip weapons* (a set from the **Trinket / Weapon Sets** tab).
 - **Conditions**, one per row: `[condition ▾] [If … / If not … ▾] [value]`. All of them must be true. **+ Add condition** adds a row and **×** removes one.
 - **Save** keeps your edits; **Revert** throws them away. Nothing changes until you save. Switching to another rule with unsaved edits asks first.
 
@@ -50,13 +50,13 @@ Examples:
 
 Full-set, trinket and weapon rules are checked separately, and the first match of each kind wins. That way a trinket rule (Carrot on a Stick while mounted) works on top of whichever set you're wearing. If a set swap replaces the carrot while the rule still holds, the carrot goes back on. TrepArmory only acts when the matching rule *changes*, so it won't undo a manual swap while a rule is still in effect.
 
-### Item Sets
+### Trinket / Weapon Sets
 
 Trinket-only and weapon-only sets for rules to use. Give one a name, pick **Trinkets** or **Weapons**, and choose an item for each slot from what you're wearing or carrying, or *Leave unchanged*. **Use what I'm wearing** fills the slots from your current gear. **Save** keeps it. Trinket swaps in combat wait until combat ends (a game rule); weapons swap right away.
 
 ### Armory Bar
 
-A small bar that stays on screen.
+A small bar that stays on screen. It starts unlocked in the middle of the screen; drag it where you want and lock it.
 
 - **First button (always there):** hover it to see all your equipment sets; click one to equip it. Clicking the button itself opens TrepArmory.
 - **Slot buttons:** trinkets, main hand and off hand by default. Each shows what's equipped. Hover one to see the other items in your bags that fit (and, for trinkets and rings, the one in the other slot), and click one to equip it. Clicking the slot button itself uses the item, the same as `/use 13`.

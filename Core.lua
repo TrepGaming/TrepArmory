@@ -26,7 +26,7 @@ local ACCOUNT_DEFAULTS = {
         },
         armoryBar = {
             shown = true,
-            locked = false,
+            locked = false,         -- starts unlocked (drag handle showing) in the middle of the screen
             scale = 1,
             alwaysOffhand = false,  -- otherwise hidden while wielding a two-hander
             -- slots on the bar (false = removed); trinkets and weapons by default

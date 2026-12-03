@@ -36,6 +36,32 @@ function CreateFrame(kind, name, parent, template)
     rawset(f, "GetHeight", function(self) return self._h or 0 end)
     rawset(f, "IsVisible", function(self) return rawget(self, "_shown") or false end)
     rawset(f, "IsForbidden", function() return false end)
+    rawset(f, "SetText", function(self, t) self._text = t end)
+    rawset(f, "GetText", function(self) return self._text or "" end)
+    if kind == "DropdownButton" then
+        -- Like Blizzard's DropdownButton: SetupMenu generates the menu right away, and every
+        -- GenerateMenu walks the description calling each radio's isSelected (for the
+        -- selection text). Menu code must cope with being run at any time.
+        local function newRoot()
+            local root = {}
+            function root:CreateRadio(text, isSelected, setSelected, data)
+                isSelected(data)
+                local desc = { text = text, setSelected = setSelected, data = data }
+                function desc:SetEnabled() end
+                table.insert(self, desc)
+                return desc
+            end
+            function root:CreateButton(text) local sub = newRoot(); sub.text = text; table.insert(self, sub); return sub end
+            function root:CreateTitle() end
+            function root:CreateDivider() end
+            return root
+        end
+        rawset(f, "SetupMenu", function(self, gen) self._gen = gen; self:GenerateMenu() end)
+        rawset(f, "GenerateMenu", function(self)
+            if self._gen then self._menu = newRoot(); self._gen(self, self._menu) end
+        end)
+        rawset(f, "SetSelectionTranslator", function() end)
+    end
     local scripts = {}
     rawset(f, "SetScript", function(_, s, fn) scripts[s] = fn end)
     rawset(f, "HookScript", function(_, s, fn) scripts[s] = fn end)
@@ -697,7 +723,7 @@ ns.Rules:Delete(saved.id)
 
 -- the rules tab: open, edit, discard vs save
 local rp = ns.UI.rulesPanel
-ns.UI:Toggle(); ns.UI:ShowPanel(2)
+ns.UI:Toggle(); ns.UI:ShowPanel(3)
 rp:Open(catRule)
 rp.draft.name = "Changed"; rp:MarkDirty()
 check(rp.dirty and catRule.name == "Cat (edited)", "rules tab edits a draft and marks it unsaved")
@@ -726,6 +752,8 @@ W.equipLoc[4003] = "INVTYPE_2HWEAPON"
 bag(0).items[8] = 3003; bag(0).items[9] = 4003
 
 check(TrepArmoryBar ~= nil and TrepArmoryBarSets ~= nil, "bar and its set button exist at login")
+check(TrepArmoryBar._point[1] == "CENTER" and TrepArmoryBar._point[3] == "CENTER" and TrepArmoryBar._movable,
+    "bar starts unlocked in the middle of the screen")
 check(same(AB:VisibleSlots(), { 13, 14, 16, 17 }), "default: trinkets + main hand + off hand")
 local secure
 for _, e in ipairs(frameLog) do if e.frame == TrepArmoryBarSlot13 then secure = e.template end end
@@ -838,7 +866,7 @@ check(not ns.Rules:HasTarget(badRule), "a weapon rule can't use a trinket set")
 
 -- Item Sets tab: draft and save
 local ip = ns.UI.itemSetsPanel
-ns.UI:Toggle(); ns.UI:ShowPanel(3)
+ns.UI:Toggle(); ns.UI:ShowPanel(2)
 ip:Open(nil)
 check(ip.draft and ip.dirty and ip.draft.kind == "trinket", "New opens an unsaved trinket set")
 ip.draft.name = "Engineering"; ip.draft.items[14] = { id = 3003 }
@@ -869,6 +897,12 @@ SlashCmdList.TREPARMORY("status")
 SlashCmdList.TREPARMORY("bogus")
 SlashCmdList.TREPARMORY("")          -- builds + shows the window
 for i = 1, 6 do ns.UI:ShowPanel(i) end
+local tabTexts = {}
+for _, e in ipairs(frameLog) do
+    if e.kind == "Button" and skinnedWith("Tab", e.frame) then table.insert(tabTexts, e.frame._text or "?") end
+end
+check(table.concat(tabTexts, "|") == "Sets|Trinket / Weapon Sets|Rules|Action Bars|Armory Bar|Options",
+    "tabs: Sets, Trinket / Weapon Sets, Rules, Action Bars, Armory Bar, Options")
 local plainTabs = 0
 for _, e in ipairs(frameLog) do
     if e.kind == "Button" and e.template == nil and skinnedWith("Tab", e.frame) then plainTabs = plainTabs + 1 end

@@ -314,7 +314,7 @@ local function doLayout()
     if p then
         bar:SetPoint(p[1], UIParent, p[2], p[3], p[4])
     else
-        bar:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, 180)
+        bar:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
     end
 
     local visible = Bar:VisibleSlots()
