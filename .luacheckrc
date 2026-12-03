@@ -3,7 +3,7 @@ max_line_length = 130
 self = false
 unused_args = false
 globals = { "TrepArmory", "TrepArmoryDB", "TrepArmoryCharDB", "SlashCmdList", "SLASH_TREPARMORY1",
-  "SLASH_TREPARMORY2", "TrepArmory_OnCompartmentClick", "UISpecialFrames" }
+  "SLASH_TREPARMORY2", "TrepArmory_OnCompartmentClick", "UISpecialFrames", "StaticPopupDialogs" }
 read_globals = {
   "C_AddOns", "C_EquipmentSet", "C_Spell", "C_SpellBook", "C_SpecializationInfo", "C_Timer", "C_Item",
   "C_ToyBox", "C_MountJournal", "C_PetJournal", "CreateFrame", "UIParent", "DEFAULT_CHAT_FRAME",
@@ -17,5 +17,5 @@ read_globals = {
   "ITEM_INVENTORY_BANK_BAG_OFFSET", "INVSLOT_FIRST_EQUIPPED", "INVSLOT_LAST_EQUIPPED", "EQUIPMENT_SET_EMPTY_SLOT",
   "EQUIPMENT_SET_IGNORED_SLOT", "EQUIPMENT_SET_ITEM_MISSING", "IsInventoryItemLocked", "GetInventoryItemID",
   "PickupInventoryItem", "GetTime", "GetShapeshiftFormInfo", "GetNumShapeshiftForms",
-  "StaticPopup_ShowGenericConfirmation",
+  "StaticPopup_ShowGenericConfirmation", "StaticPopup_Show", "OKAY", "ReloadUI", "EllesmereUI",
 }

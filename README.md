@@ -3,7 +3,7 @@
 An addon for **WoW: Forever** (Interface 16001) built around Blizzard's own **Equipment Manager** sets.
 
 - **Automatic set swaps.** Rules equip a set while their conditions hold, for example when you're mounted, in Cat Form vs Bear Form, or on your Primary vs Secondary specialization. When a rule stops matching, the set you were wearing comes back.
-- **Bank moves.** With the bank open, one click moves a set's items, worn or in your bags, into your character bank. Another click brings them back to your bags.
+- **Bank moves.** When you open the bank, a small TrepArmory panel opens beside it. One click moves a set's items from your bags into the bank, and another brings them back. Items you're wearing are never taken off.
 - **Saved action bar layouts (optional).** Save your bars under a name and load them whenever you like. A layout is not tied to gear. If you want it to follow a set, turn that on for that layout.
 
 Gear always lives in Blizzard's sets. TrepArmory stores only your rules and bar layouts, and keeps them pointing at the right set through renames and delete-and-recreate.
@@ -13,6 +13,7 @@ Gear always lives in Blizzard's sets. TrepArmory stores only your rules and bar 
 | Where | What |
 |---|---|
 | `/ta` (or the addon compartment button) | Window with the **Sets**, **Rules**, **Action Bars** and **Options** tabs |
+| Bank panel (opens with the bank) | Every set with **To Bank** / **To Bags** |
 | Character pane → Equipment Manager (bank open) | **To Bank** / **From Bank** under Blizzard's Equip / Save act on the selected set |
 | `/ta equip <set>` | Equip a set |
 | `/ta deposit <set>` / `/ta withdraw <set>` | Move a set's items into / out of the bank (bank must be open) |
@@ -42,7 +43,21 @@ Examples:
 
 ### Bank
 
-With your bank open, **To Bank** moves the set's items into your character bank tabs. That includes items in your bags and items you're wearing, and if any are worn you're asked to confirm first. **From Bank** moves the set's banked items into your bags; equip the set afterwards, or let a rule do it. Items move one at a time, so a full set takes a couple of seconds. The move stops if you close the bank or enter combat, and a chat summary lists anything that couldn't move (for example, because the bank or bags are full).
+With your bank open, **To Bank** moves a set's items from your bags into your character bank tabs. **To Bags** (or **From Bank**) moves the set's banked items into your bags; equip the set afterwards, or let a rule do it.
+
+- **Worn items stay on.** If the set shares pieces with what you're wearing (say Resto and Cat share a ring), only the pieces in your bags go to the bank. If you're wearing the whole set, a message asks you to equip the set you want to wear first.
+- Items move one at a time, so a full set takes a couple of seconds. The move stops if you close the bank or enter combat, and a chat summary lists anything that couldn't move (for example, because the bank or bags are full).
+
+**The bank panel** opens on the right side of the bank window. In **Options → Bank panel** you can:
+- turn it off,
+- attach it to the left, top or bottom side instead,
+- **Unlock** it and drag it anywhere. A dragged position is remembered, and stays put after you lock it again. Picking a side or **Reset position** attaches it to the bank window again.
+
+It attaches to Blizzard's bank window or EllesmereUI's bank. With another bag addon (Baganator, Bagnon…) it opens in a default spot; unlock it and drag it where you want.
+
+### Theme
+
+TrepArmory uses the default Blizzard look. If EllesmereUI is installed, **Options → Appearance → Theme → Follow EllesmereUI** styles TrepArmory's windows through EllesmereUI's skinning API, including your accent color and font. Reload your UI after changing the theme. EllesmereUI can turn third-party skinning off per addon (*Blizzard Skins+ → Window Skins → Third-Party Addons*); if TrepArmory looks unstyled, check that setting.
 
 ### Action bar layouts
 

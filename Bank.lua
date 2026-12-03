@@ -1,6 +1,8 @@
 -- TrepArmory: Bank
--- Moves an Equipment Manager set's items between you (worn + bags) and your
--- character bank, while the bank is open. Item positions come from
+-- Moves an Equipment Manager set's items between your bags and your character
+-- bank, while the bank is open. Items you're wearing are never moved: if the
+-- set shares pieces with what you have on, those stay on. If you're wearing the
+-- whole set, you're asked to equip something else first. Item positions come from
 -- C_EquipmentSet.GetItemLocations, decoded the same way Blizzard's own
 -- EquipmentManager_GetLocationData does. Moves run one at a time and wait for
 -- the server to release item locks between steps.
@@ -158,7 +160,12 @@ local function finish(reason)
     elseif not reason then
         ns:Print("Nothing of '%s' to move %s.", j.setName, verb)
     end
-    Bank.lastResult = { moved = j.moved, failed = j.failed }
+    if j.keptWorn > 0 then
+        ns:Print("Left %d item%s of '%s' on you, since you're wearing them.", j.keptWorn,
+            j.keptWorn == 1 and "" or "s", j.setName)
+    end
+    Bank.lastResult = { moved = j.moved, failed = j.failed, keptWorn = j.keptWorn }
+    ns:Fire("BANK_JOB_CHANGED")
     ns:Fire("SETS_CHANGED")
 end
 
@@ -223,7 +230,7 @@ local function step()
     job.waitingOn = { src = src, dst = dst, itemID = item.itemID, label = label, since = GetTime() }
 end
 
--- toBank = true: worn + bag items go to the bank. false: bank items go to your bags.
+-- toBank = true: bag items go to the bank. false: bank items go to your bags.
 function Bank:Move(setID, toBank)
     if not ns.Sets:Exists(setID) then return end
     local setName = ns.Sets:GetName(setID)
@@ -240,10 +247,18 @@ function Bank:Move(setID, toBank)
         return
     end
 
-    local queue = {}
+    if toBank and ns.Sets:IsEquipped(setID) then
+        ns.W.Alert(("You're wearing |cffffd100%s|r.\n\nEquip the set you want to wear first, "
+            .. "then use To Bank to put this one away."):format(setName))
+        return
+    end
+
+    local queue, keptWorn = {}, 0
     for _, item in ipairs(self:GetSetItems(setID)) do
-        if toBank and (item.where == "worn" or item.where == "bags") then
+        if toBank and item.where == "bags" then
             table.insert(queue, item)
+        elseif toBank and item.where == "worn" then
+            keptWorn = keptWorn + 1   -- shared with what you have on; leave it on
         elseif not toBank and item.where == "bank" then
             table.insert(queue, item)
         end
@@ -251,8 +266,9 @@ function Bank:Move(setID, toBank)
 
     job = {
         setName = setName, toBank = toBank, queue = queue, moved = 0, failed = {}, reserved = {},
-        destBags = toBank and bankBags() or playerBags(),
+        keptWorn = keptWorn, destBags = toBank and bankBags() or playerBags(),
     }
+    ns:Fire("BANK_JOB_CHANGED")
     if #queue == 0 then return finish() end
     job.ticker = C_Timer.NewTicker(STEP_INTERVAL, step)
     step()

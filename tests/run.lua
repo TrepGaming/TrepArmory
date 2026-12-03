@@ -35,6 +35,11 @@ function CreateFrame(_, name)
     rawset(f, "Show", function(self) self._shown = true; if scripts.OnShow then scripts.OnShow(self) end end)
     rawset(f, "Hide", function(self) self._shown = false end)
     rawset(f, "SetShown", function(self, v) if v then self:Show() else self:Hide() end end)
+    rawset(f, "SetPoint", function(self, ...) self._point = { ... } end)
+    rawset(f, "GetPoint", function(self) return unpack(self._dragPoint or self._point or {}) end)
+    rawset(f, "SetMovable", function(self, v) self._movable = v end)
+    rawset(f, "GetFrameLevel", function() return 5 end)
+    rawset(f, "GetFrameStrata", function() return "MEDIUM" end)
     rawset(f, "_scripts", scripts)
     if name then _G[name] = f end
     return f
@@ -69,6 +74,18 @@ DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) table.insert(W.chat, m) end }
 UIParent = proxy(); GameTooltip = proxy(); UISpecialFrames = {}; PaperDollFrame = proxy(); SlashCmdList = {}
 function GameTooltip_Hide() end
 function StaticPopup_ShowGenericConfirmation(_, cb) cb() end   -- auto-accept
+StaticPopupDialogs = {}; OKAY = "Okay"
+local alerts = {}
+function StaticPopup_Show(which, text) table.insert(alerts, { which, text }) end
+function ReloadUI() end
+
+-- EllesmereUI's public skinning API: record every primitive call.
+local skinCalls, skinCallback = {}, nil
+local function skinCount(kind) local n = 0; for _, c in ipairs(skinCalls) do if c[1] == kind then n = n + 1 end end; return n end
+local facade = setmetatable({ apiVersion = 4, IsEnabled = function() return true end }, {
+    __index = function(_, kind) return function(widget) table.insert(skinCalls, { kind, widget }) end end,
+})
+EllesmereUI = { RegisterSkin = function(name, fn) skinCallback = fn; return name == "TrepArmory" end }
 function geterrorhandler() return function(e) failures = failures + 1; print("ERROR: " .. tostring(e)) end end
 function hooksecurefunc(t, k, hook)
     if type(t) == "string" then return end
@@ -276,26 +293,31 @@ C_EquipmentSet = {
 ---------------------------------------------------------------------------
 -- Load the addon, with v0.1-style saved data to migrate
 ---------------------------------------------------------------------------
+TrepArmoryDB = { options = { theme = "ellesmere" } }
 TrepArmoryCharDB = {
     links = { [99] = { name = "Old Set", loadBars = true,
         bars = { slots = { [1] = { t = "spell", id = 200, name = "Frost Nova" } }, savedAt = 1 } } },
 }
 
 local ns = {}
-for _, file in ipairs({ "Core.lua", "Sets.lua", "Bars.lua", "Bank.lua", "Conditions.lua", "Rules.lua", "UI.lua" }) do
+for _, file in ipairs({ "Core.lua", "Skin.lua", "Widgets.lua", "Sets.lua", "Bars.lua", "Bank.lua",
+    "Conditions.lua", "Rules.lua", "UI.lua", "BankPanel.lua" }) do
     local chunk = assert(loadfile(file))
     chunk("TrepArmory", ns)
 end
 
 local RAID = addSet("Raid", { [1] = 1001, [5] = 1005, [13] = 1013 })
 local RIDING = addSet("Riding", { [13] = 2013 })
-local CAT = addSet("Cat")
+local CAT = addSet("Cat", { [1] = 1001 })   -- shares its head piece with Raid
 local BEAR = addSet("Bear")
 W.sets[RAID].equipped = true
 
 fire("ADDON_LOADED", "TrepArmory")
 fire("PLAYER_LOGIN")
 flush()
+-- EllesmereUI hands over its facade at PLAYER_LOGIN, after our LOGIN work.
+check(skinCallback ~= nil, "registered with EllesmereUI's skinning API")
+skinCallback(facade)
 -- Tag tickers created from here on (the bank mover's) so runMover can tell them from the rules ticker.
 local origNewTicker = C_Timer.NewTicker
 C_Timer.NewTicker = function(i, fn) local t = origNewTicker(i, fn); t.mover = true; return t end
@@ -437,11 +459,14 @@ check(ns.Rules:Matches(luaRule), "valid Lua test passes")
 -- 4. Bank moves
 ---------------------------------------------------------------------------
 -- Raid: head 1001 worn, chest 1005 in backpack slot 3, trinket 1013 in bank tab 6 slot 1.
+-- Cat shares the head (1001) and is what we're wearing.
 W.worn = { [1] = 1001 }
 bag(0).size = 16; bag(0).items = { [3] = 1005 }
 bag(1).size = 0; bag(2).size = 0; bag(3).size = 0; bag(4).size = 0
 bag(6).size = 4; bag(6).items = { [1] = 1013 }
 bag(7).size = 4; bag(7).items = {}
+for _, set in pairs(W.sets) do set.equipped = false end
+W.sets[CAT].equipped = true
 
 local c = ns.Bank:Summarize(RAID)
 check(c.worn == 1 and c.bags == 1 and c.bank == 1, "summary: 1 worn, 1 in bags, 1 in bank")
@@ -451,6 +476,14 @@ ns.Bank:Deposit(RAID)
 check(W.chat[#W.chat]:find("Open your bank"), "deposit refused while bank closed")
 
 fire("BANKFRAME_OPENED")
+flush()
+
+-- wearing the whole set: refuse with a popup
+ns.Bank:Deposit(CAT)
+check(#alerts == 1 and alerts[1][2]:find("You're wearing") and not ns.Bank:IsBusy(),
+    "To Bank on the set you're wearing shows the 'equip another set first' popup")
+check(W.worn[1] == 1001, "nothing taken off")
+
 W.lockTicks = 2   -- items stay locked for a couple of ticks after each move
 ns.Bank:Deposit(RAID)
 check(ns.Bank:IsBusy(), "mover running")
@@ -458,19 +491,20 @@ ns.Bank:Deposit(RIDING)
 check(W.chat[#W.chat]:find("Still moving"), "second job refused while first runs")
 runMover()
 c = ns.Bank:Summarize(RAID)
-check(c.bank == 3 and c.worn == 0 and c.bags == 0, "deposit moved worn + bag items into the bank")
-check(ns.Bank.lastResult.moved == 2 and #ns.Bank.lastResult.failed == 0, "deposit reports 2 moved, 0 failed")
+check(c.bank == 2 and c.worn == 1 and c.bags == 0, "deposit moved the bagged piece; shared worn head stayed on")
+check(ns.Bank.lastResult.moved == 1 and ns.Bank.lastResult.keptWorn == 1, "result: 1 moved, 1 kept on")
+check(W.worn[1] == 1001, "worn head still equipped")
 
 ns.Bank:Withdraw(RAID)
 runMover()
 c = ns.Bank:Summarize(RAID)
-check(c.bags == 3 and c.bank == 0, "withdraw moved all 3 into bags")
+check(c.bags == 2 and c.bank == 0, "withdraw moved both banked items into bags")
 
 -- bank full
-bag(6).items = { 9, 9, 9, 9 }; bag(7).items = { 9, 9, 9 }   -- one free slot left
+bag(6).items = { 9, 9, 9, 9 }; bag(7).items = { 9, 9, 9 }   -- one free slot left, two items to move
 ns.Bank:Deposit(RAID)
 runMover()
-check(ns.Bank.lastResult.moved == 1 and #ns.Bank.lastResult.failed == 2, "bank full: 1 moved, 2 reported")
+check(ns.Bank.lastResult.moved == 1 and #ns.Bank.lastResult.failed == 1, "bank full: 1 moved, 1 reported")
 for b = 6, 7 do for s, id in pairs(bag(b).items) do if id == 9 then bag(b).items[s] = nil end end end
 
 -- bank closes mid-move
@@ -485,7 +519,10 @@ W.locks = {}
 
 -- server refuses the drop: item stays put, reported
 W.bankRefuses = true
+ns.Bank:Withdraw(RAID); runMover()   -- put everything back in bags first
+W.bankRefuses = true
 local beforeRefuse = ns.Bank:Summarize(RAID)
+check(beforeRefuse.bags == 2, "staged: 2 items in bags")
 ns.Bank:Deposit(RAID)
 runMover()
 check(ns.Bank:Summarize(RAID).bank == beforeRefuse.bank and #ns.Bank.lastResult.failed > 0,
@@ -513,6 +550,53 @@ fire("EQUIPMENT_SETS_CHANGED")
 check(zoneRule.setID == NEW and layout.setID == NEW, "rule and layout re-point to a recreated set")
 
 ---------------------------------------------------------------------------
+-- 5b. Bank panel placement
+---------------------------------------------------------------------------
+BankFrame = CreateFrame("Frame"); BankFrame:Show()
+fire("BANKFRAME_CLOSED"); fire("BANKFRAME_OPENED"); flush()
+local panel = TrepArmoryBankPanel
+check(panel and panel:IsShown(), "bank panel opens with the bank")
+check(panel._point[1] == "TOPLEFT" and panel._point[2] == BankFrame and panel._point[3] == "TOPRIGHT",
+    "default: attached to the right side of the bank window")
+
+local bpo = ns.db.options.bankPanel
+for side, want in pairs({ LEFT = { "TOPRIGHT", "TOPLEFT" }, TOP = { "BOTTOMLEFT", "TOPLEFT" },
+                          BOTTOM = { "TOPLEFT", "BOTTOMLEFT" }, RIGHT = { "TOPLEFT", "TOPRIGHT" } }) do
+    bpo.side = side; ns:Fire("BANKPANEL_CHANGED")
+    check(panel._point[1] == want[1] and panel._point[3] == want[2], "side " .. side .. " anchors correctly")
+end
+
+check(not panel._movable, "locked by default")
+bpo.unlocked = true; ns:Fire("BANKPANEL_CHANGED")
+check(panel._movable, "unlock makes it movable")
+panel._dragPoint = { "CENTER", UIParent, "CENTER", 120, -40 }
+panel._scripts.OnDragStart(panel); panel._scripts.OnDragStop(panel)
+panel._dragPoint = nil
+check(bpo.custom and bpo.custom[3] == 120 and panel._point[2] == UIParent, "dragging saves a custom position")
+fire("BANKFRAME_CLOSED"); fire("BANKFRAME_OPENED"); flush()
+check(panel._point[2] == UIParent and panel._point[4] == 120, "custom position is used next time the bank opens")
+bpo.unlocked = false; ns:Fire("BANKPANEL_CHANGED")
+check(not panel._movable and panel._point[4] == 120, "locking keeps the custom position")
+bpo.custom = nil; ns:Fire("BANKPANEL_CHANGED")
+check(panel._point[2] == BankFrame, "reset re-attaches to the bank window")
+
+EUI_BankFrame = CreateFrame("Frame"); EUI_BankFrame:Show()
+ns:Fire("BANKPANEL_CHANGED")
+check(panel._point[2] == EUI_BankFrame, "prefers EllesmereUI's bank window when it's showing")
+EUI_BankFrame:Hide(); BankFrame:Hide()
+ns:Fire("BANKPANEL_CHANGED")
+check(panel._point[2] == UIParent, "floats on its own when no known bank window is showing")
+BankFrame:Show()
+
+bpo.enabled = false; ns:Fire("BANKPANEL_CHANGED")
+check(not panel:IsShown(), "disabling hides it")
+bpo.enabled = true; ns:Fire("BANKPANEL_CHANGED")
+check(panel:IsShown(), "re-enabling shows it")
+fire("BANKFRAME_CLOSED")
+check(not panel:IsShown(), "closes with the bank")
+fire("BANKFRAME_OPENED"); flush()
+
+---------------------------------------------------------------------------
 -- 6. Slash commands and UI smoke test
 ---------------------------------------------------------------------------
 SlashCmdList.TREPARMORY("savebars Slash Test")
@@ -526,6 +610,20 @@ SlashCmdList.TREPARMORY("")          -- builds + shows the window
 for i = 1, 4 do ns.UI:ShowPanel(i) end
 ns:Fire("RULES_CHANGED"); ns:Fire("BARS_CHANGED"); ns:Fire("BANK_STATE_CHANGED")
 check(TrepArmoryFrame ~= nil, "window built and all four tabs refresh")
+
+-- EllesmereUI theme (requested in saved options before load)
+local function skinnedWith(kind, widget)
+    for _, call in ipairs(skinCalls) do if call[1] == kind and call[2] == widget then return true end end
+end
+check(skinnedWith("Shell", TrepArmoryFrame), "main window gets EllesmereUI's Shell")
+check(skinnedWith("Shell", TrepArmoryBankPanel), "bank panel gets EllesmereUI's Shell")
+check(skinCount("Button") > 10 and skinCount("Dropdown") > 5 and skinCount("Tab") == 4,
+    "buttons, dropdowns and tabs skinned")
+check(skinCount("SetTabSelection") > 0, "tab selection driven through SetTabSelection")
+local beforeCount = #skinCalls
+ns.Skin.loadedTheme = "default"
+ns.W.Button(UIParent, "x", 10, function() end)
+check(#skinCalls == beforeCount, "default theme leaves widgets alone")
 
 print(("%d passed, %d failed"):format(passes, failures))
 os.exit(failures == 0 and 0 or 1)

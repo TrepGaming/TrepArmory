@@ -3,6 +3,7 @@
 ## Notes: Conditional equipping and bank moves for Blizzard Equipment Manager sets, plus saved action bar layouts.
 ## Author: TrepGaming
 ## Version: @project-version@
+## OptionalDeps: EllesmereUI
 ## SavedVariables: TrepArmoryDB
 ## SavedVariablesPerCharacter: TrepArmoryCharDB
 ## IconTexture: Interface\Icons\INV_Chest_Plate16
@@ -10,9 +11,12 @@
 ## AddonCompartmentFunc: TrepArmory_OnCompartmentClick
 
 Core.lua
+Skin.lua
+Widgets.lua
 Sets.lua
 Bars.lua
 Bank.lua
 Conditions.lua
 Rules.lua
 UI.lua
+BankPanel.lua

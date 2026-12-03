@@ -15,6 +15,13 @@ local ACCOUNT_DEFAULTS = {
         clearEmptySlots = true,     -- loading a bar layout empties slots that were empty when it was saved
         useHighestRank = true,      -- place the highest known rank of a saved spell
         announce = true,            -- chat messages when sets/bars change automatically
+        theme = "default",          -- "default" or "ellesmere" (follow EllesmereUI when installed)
+        bankPanel = {
+            enabled = true,         -- show the panel beside the bank window
+            side = "RIGHT",         -- RIGHT, LEFT, TOP or BOTTOM of the bank window
+            unlocked = false,       -- draggable
+            custom = nil,           -- { point, relativePoint, x, y } once dragged
+        },
     },
 }
 

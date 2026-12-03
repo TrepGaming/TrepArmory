@@ -2,6 +2,7 @@
 -- One window with four tabs: Sets (equip + bank moves), Rules (automation),
 -- Action Bars (saved layouts), Options. Plus To Bank / From Bank buttons under
 -- Blizzard's Equipment Manager on the character pane while the bank is open.
+-- The bank-side panel lives in BankPanel.lua.
 
 local _, ns = ...
 local UI = {}
@@ -12,81 +13,9 @@ local ROW_HEIGHT = 46
 
 local frame, tabs = nil, {}
 
----------------------------------------------------------------------------
--- Small widget helpers
----------------------------------------------------------------------------
-local function Button(parent, text, width, onClick)
-    local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-    b:SetSize(width or 80, 22)
-    b:SetText(text)
-    b:SetScript("OnClick", onClick)
-    return b
-end
-
-local function Tooltip(widget, title, body)
-    widget:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText(title)
-        if body then GameTooltip:AddLine(body, 1, 1, 1, true) end
-        GameTooltip:Show()
-    end)
-    widget:SetScript("OnLeave", GameTooltip_Hide)
-end
-
-local function Check(parent, label, onClick)
-    local c = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
-    c:SetSize(24, 24)
-    c.Text:SetText(label)
-    c.Text:SetFontObject("GameFontHighlightSmall")
-    c:SetScript("OnClick", function(self) onClick(self:GetChecked()) end)
-    return c
-end
-
-local function Label(parent, text, font)
-    local fs = parent:CreateFontString(nil, "OVERLAY", font or "GameFontNormal")
-    fs:SetText(text or "")
-    fs:SetJustifyH("LEFT")
-    return fs
-end
-
-local function EditBox(parent, width, onCommit)
-    local e = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
-    e:SetSize(width, 20)
-    e:SetAutoFocus(false)
-    e:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
-    e:SetScript("OnEditFocusLost", function(self) if onCommit then onCommit(self:GetText()) end end)
-    e:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-    return e
-end
-
-local function Dropdown(parent, width, defaultText, generator)
-    local d = CreateFrame("DropdownButton", nil, parent, "WowStyle1DropdownTemplate")
-    d:SetWidth(width)
-    d:SetDefaultText(defaultText)
-    d:SetupMenu(generator)
-    return d
-end
-
-local function ScrollArea(parent, width, height)
-    local sf = CreateFrame("ScrollFrame", nil, parent, "UIPanelScrollFrameTemplate")
-    sf:SetSize(width, height)
-    local content = CreateFrame("Frame", nil, sf)
-    content:SetSize(width, 1)
-    sf:SetScrollChild(content)
-    sf.content = content
-    return sf
-end
-
-local function RowBackground(row)
-    local bg = row:CreateTexture(nil, "BACKGROUND")
-    bg:SetAllPoints()
-    bg:SetColorTexture(1, 1, 1, 0.04)
-    return bg
-end
-
-local function Confirm(text, callback)
-    StaticPopup_ShowGenericConfirmation(text, callback)
-end
+local W = ns.W
+local Button, Tooltip, Check, Label, EditBox = W.Button, W.Tooltip, W.Check, W.Label, W.EditBox
+local Dropdown, ScrollArea, RowBackground, Confirm = W.Dropdown, W.ScrollArea, W.RowBackground, W.Confirm
 
 local function formatDate(t)
     return t and date("%b %d %H:%M", t) or "?"
@@ -96,16 +25,6 @@ end
 -- Sets panel: equip, and move items to/from the bank
 ---------------------------------------------------------------------------
 local setsPanel = {}
-
-local function depositWithConfirm(setID)
-    local counts = ns.Bank:Summarize(setID)
-    if counts.worn > 0 then
-        Confirm(("Move %s to the bank?\n%d of its items are on your character and will be taken off.")
-            :format(ns.Sets:GetName(setID) or "?", counts.worn), function() ns.Bank:Deposit(setID) end)
-    else
-        ns.Bank:Deposit(setID)
-    end
-end
 
 local function buildSetRow(parent)
     local row = CreateFrame("Frame", nil, parent)
@@ -125,10 +44,10 @@ local function buildSetRow(parent)
     row.fromBank = Button(row, "From Bank", 84, function() ns.Bank:Withdraw(row.setID) end)
     row.fromBank:SetPoint("RIGHT", -6, 0)
     Tooltip(row.fromBank, "From Bank", "Move this set's items from your bank into your bags. The bank must be open.")
-    row.toBank = Button(row, "To Bank", 76, function() depositWithConfirm(row.setID) end)
+    row.toBank = Button(row, "To Bank", 76, function() ns.Bank:Deposit(row.setID) end)
     row.toBank:SetPoint("RIGHT", row.fromBank, "LEFT", -2, 0)
     Tooltip(row.toBank, "To Bank",
-        "Move this set's items into your bank: what's in your bags, and what you're wearing. The bank must be open.")
+        "Move this set's items from your bags into your bank. Items you're wearing stay on. The bank must be open.")
     row.equip = Button(row, "Equip", 60, function() ns.Sets:Equip(row.setID, "manual") end)
     row.equip:SetPoint("RIGHT", row.toBank, "LEFT", -10, 0)
     return row
@@ -178,7 +97,8 @@ function setsPanel:Refresh()
         if c.missing > 0 then table.insert(parts, ("|cffff4040Missing %d|r"):format(c.missing)) end
         row.status:SetText(table.concat(parts, "  ·  "))
 
-        row.toBank:SetEnabled(bankOpen and (c.worn + c.bags) > 0)
+        -- Enabled for a worn set too, so clicking explains why it won't move.
+        row.toBank:SetEnabled(bankOpen and (c.bags > 0 or set.isEquipped))
         row.fromBank:SetEnabled(bankOpen and c.bank > 0)
         row:Show()
     end
@@ -568,12 +488,23 @@ local OPTIONS = {
     { "announce", "Print a chat message when TrepArmory swaps gear or bars", nil },
 }
 
+local SIDES = { { "RIGHT", "Right" }, { "LEFT", "Left" }, { "TOP", "Top" }, { "BOTTOM", "Bottom" } }
+
+local function Header(parent, text)
+    local h = Label(parent, text, "GameFontNormal")
+    return h
+end
+
 function optionsPanel:Build(parent)
     local p = CreateFrame("Frame", nil, parent)
     p:SetAllPoints()
     self.frame = p
     self.checks = {}
-    local y = -12
+
+    -- Left column: general behaviour
+    local general = Header(p, "General")
+    general:SetPoint("TOPLEFT", 14, -10)
+    local y = -32
     for _, opt in ipairs(OPTIONS) do
         local key, label, desc = opt[1], opt[2], opt[3]
         local c = Check(p, label, function(checked)
@@ -581,25 +512,120 @@ function optionsPanel:Build(parent)
             if key == "rulesEnabled" then ns.Rules:RequestEvaluate() end
             ns:Fire("OPTIONS_CHANGED")
         end)
-        c.Text:SetFontObject("GameFontHighlight")
         c:SetPoint("TOPLEFT", 14, y)
+        c.Text:SetWidth(270)
         if desc then
             local d = Label(p, desc, "GameFontDisableSmall")
             d:SetPoint("TOPLEFT", c, "BOTTOMLEFT", 26, 2)
-            d:SetWidth(WIDTH - 80)
-            y = y - 46
+            d:SetWidth(270)
+            y = y - 54
         else
             y = y - 32
         end
         self.checks[key] = c
     end
+
+    -- Right column: appearance
+    local col = 350
+    local appearance = Header(p, "Appearance")
+    appearance:SetPoint("TOPLEFT", col, -10)
+    local themeLabel = Label(p, "Theme", "GameFontHighlightSmall")
+    themeLabel:SetPoint("TOPLEFT", col, -38)
+    self.theme = Dropdown(p, 180, "Default", function(_, root)
+        root:CreateRadio("Default",
+            function() return ns.db.options.theme ~= "ellesmere" end,
+            function() ns.db.options.theme = "default"; self:Refresh() end)
+        local eui = root:CreateRadio("Follow EllesmereUI",
+            function() return ns.db.options.theme == "ellesmere" end,
+            function() ns.db.options.theme = "ellesmere"; self:Refresh() end)
+        if not ns.Skin:IsAvailable() then eui:SetEnabled(false) end
+    end)
+    self.theme:SetPoint("LEFT", themeLabel, "RIGHT", 12, 0)
+    self.themeNote = Label(p, "", "GameFontDisableSmall")
+    self.themeNote:SetPoint("TOPLEFT", themeLabel, "BOTTOMLEFT", 0, -12)
+    self.themeNote:SetWidth(300)
+    self.reload = Button(p, "Reload UI", 90, function() ReloadUI() end)
+    self.reload:SetPoint("TOPLEFT", self.themeNote, "BOTTOMLEFT", 0, -6)
+
+    -- Right column: bank panel
+    local bank = Header(p, "Bank panel")
+    bank:SetPoint("TOPLEFT", col, -150)
+    local bp = function() return ns.db.options.bankPanel end
+    self.bankEnabled = Check(p, "Show the TrepArmory panel when the bank opens", function(checked)
+        bp().enabled = checked and true or false
+        ns:Fire("BANKPANEL_CHANGED")
+    end)
+    self.bankEnabled:SetPoint("TOPLEFT", col, -172)
+
+    local sideLabel = Label(p, "Side of the bank window", "GameFontHighlightSmall")
+    sideLabel:SetPoint("TOPLEFT", col + 4, -206)
+    self.side = Dropdown(p, 110, "Right", function(_, root)
+        for _, side in ipairs(SIDES) do
+            root:CreateRadio(side[2],
+                function(value) return bp().custom == nil and bp().side == value end,
+                function(value)
+                    bp().side = value
+                    bp().custom = nil   -- picking a side snaps back from a custom position
+                    ns:Fire("BANKPANEL_CHANGED")
+                    self:Refresh()
+                end,
+                side[1])
+        end
+    end)
+    self.side:SetPoint("LEFT", sideLabel, "RIGHT", 10, 0)
+
+    self.unlock = Check(p, "Unlock (drag the panel anywhere)", function(checked)
+        bp().unlocked = checked and true or false
+        ns:Fire("BANKPANEL_CHANGED")
+        self:Refresh()
+    end)
+    self.unlock:SetPoint("TOPLEFT", col, -232)
+    self.resetPos = Button(p, "Reset position", 110, function()
+        bp().custom = nil
+        ns:Fire("BANKPANEL_CHANGED")
+        self:Refresh()
+    end)
+    self.resetPos:SetPoint("TOPLEFT", col + 4, -262)
+    self.posNote = Label(p, "", "GameFontDisableSmall")
+    self.posNote:SetPoint("TOPLEFT", self.resetPos, "BOTTOMLEFT", 0, -8)
+    self.posNote:SetWidth(300)
+
     local ver = Label(p, "TrepArmory " .. tostring(ns.version) .. "  •  /ta help for commands", "GameFontDisableSmall")
     ver:SetPoint("BOTTOMLEFT", 14, 12)
 end
 
 function optionsPanel:Refresh()
     if not self.frame then return end
-    for key, c in pairs(self.checks) do c:SetChecked(ns.db.options[key]) end
+    local o = ns.db.options
+    for key, c in pairs(self.checks) do c:SetChecked(o[key]) end
+
+    self.theme:GenerateMenu()
+    local pendingReload = (o.theme or "default") ~= (ns.Skin.loadedTheme or "default")
+    if not ns.Skin:IsAvailable() then
+        self.themeNote:SetText("EllesmereUI isn't installed, so the default look is used.")
+    elseif pendingReload then
+        self.themeNote:SetText("|cffffd100Reload your UI to apply the new theme.|r")
+    elseif o.theme == "ellesmere" then
+        self.themeNote:SetText("Following EllesmereUI. If it looks unstyled, check that EllesmereUI's "
+            .. "Third-Party Addons skinning is on for TrepArmory.")
+    else
+        self.themeNote:SetText("")
+    end
+    self.reload:SetShown(pendingReload)
+
+    local b = o.bankPanel
+    self.bankEnabled:SetChecked(b.enabled)
+    self.side:GenerateMenu()
+    if b.custom then self.side:SetDefaultText("Custom") end
+    self.unlock:SetChecked(b.unlocked)
+    self.resetPos:SetEnabled(b.custom ~= nil)
+    if b.custom then
+        self.posNote:SetText("Custom position (dragged). Pick a side or Reset position to attach it again.")
+    elseif b.unlocked then
+        self.posNote:SetText("Unlocked: open your bank and drag the panel where you want it.")
+    else
+        self.posNote:SetText("")
+    end
 end
 
 ---------------------------------------------------------------------------
@@ -622,6 +648,7 @@ function UI:ShowPanel(index)
         else
             tabs[i]:Enable()
         end
+        ns.Skin:SetTabSelection(tabs[i], shown)
     end
     self.current = index
 end
@@ -639,6 +666,9 @@ function UI:Build()
     frame:SetScript("OnDragStart", frame.StartMoving)
     frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
     frame.TitleText:SetText("TrepArmory")
+    ns.Skin:Apply("Shell", frame)
+    ns.Skin:Apply("CloseButton", frame.CloseButton)
+    ns.Skin:Apply("Font", frame.TitleText)
     frame:Hide()
     table.insert(UISpecialFrames, "TrepArmoryFrame")
 
@@ -647,8 +677,12 @@ function UI:Build()
     body:SetPoint("BOTTOMRIGHT", -4, 4)
 
     for i, entry in ipairs(PANELS) do
-        local tab = Button(frame, entry[1], 110, function() UI:ShowPanel(i) end)
+        local tab = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+        tab:SetSize(110, 22)
+        tab:SetText(entry[1])
+        tab:SetScript("OnClick", function() UI:ShowPanel(i) end)
         tab:SetPoint("TOPLEFT", 12 + (i - 1) * 114, -28)
+        ns.Skin:Apply("Tab", tab)
         tabs[i] = tab
         entry[2]:Build(body)
     end
@@ -678,7 +712,7 @@ function UI:Refresh()
 end
 
 for _, msg in ipairs({ "SETS_CHANGED", "RULES_CHANGED", "RULE_STATE_CHANGED", "OPTIONS_CHANGED",
-    "BARS_CHANGED", "BANK_STATE_CHANGED" }) do
+    "BARS_CHANGED", "BANK_STATE_CHANGED", "BANKPANEL_CHANGED", "BANK_JOB_CHANGED" }) do
     ns:RegisterCallback(msg, function() UI:Refresh() end)
 end
 
@@ -701,7 +735,7 @@ local function updatePaneButtons()
     for _, b in ipairs(paneButtons) do b:SetShown(open) end
     if not open then return end
     local c = id and ns.Bank:Summarize(id)
-    paneButtons[1]:SetEnabled(c ~= nil and (c.worn + c.bags) > 0 and not ns.Bank:IsBusy())
+    paneButtons[1]:SetEnabled(c ~= nil and (c.bags > 0 or ns.Sets:IsEquipped(id)) and not ns.Bank:IsBusy())
     paneButtons[2]:SetEnabled(c ~= nil and c.bank > 0 and not ns.Bank:IsBusy())
 end
 
@@ -711,7 +745,7 @@ local function addPaneButtons()
 
     local toBank = Button(pane, "To Bank", 99, function()
         local id = selectedPaneSet()
-        if id then depositWithConfirm(id) end
+        if id then ns.Bank:Deposit(id) end
     end)
     toBank:SetHeight(20)
     toBank:SetPoint("BOTTOM", pane, "BOTTOM", -50, 1)
@@ -721,7 +755,7 @@ local function addPaneButtons()
     end)
     fromBank:SetHeight(20)
     fromBank:SetPoint("BOTTOM", pane, "BOTTOM", 50, 1)
-    Tooltip(toBank, "TrepArmory: To Bank", "Move the selected set's worn and bagged items into your bank.")
+    Tooltip(toBank, "TrepArmory: To Bank", "Move the selected set's bagged items into your bank. Worn items stay on.")
     Tooltip(fromBank, "TrepArmory: From Bank", "Move the selected set's banked items into your bags.")
 
     paneButtons = { toBank, fromBank }
@@ -730,7 +764,7 @@ local function addPaneButtons()
     updatePaneButtons()
 end
 
-for _, msg in ipairs({ "BANK_STATE_CHANGED", "SETS_CHANGED" }) do
+for _, msg in ipairs({ "BANK_STATE_CHANGED", "SETS_CHANGED", "BANK_JOB_CHANGED" }) do
     ns:RegisterCallback(msg, updatePaneButtons)
 end
 
