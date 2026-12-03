@@ -79,7 +79,7 @@ With your bank open, **Equip** equips a set, **To Bank** moves a set's items fro
 - attach it to the left, top or bottom side instead,
 - **Unlock** it and drag it anywhere. A dragged position is remembered, and stays put after you lock it again. Picking a side or **Reset position** attaches it to the bank window again.
 
-It attaches to Blizzard's bank window or EllesmereUI's bank. With another bag addon (Baganator, Bagnon…) it opens in a default spot; unlock it and drag it where you want.
+It attaches to whichever bank window is open: Blizzard's, EllesmereUI's, or a bag addon's (Baganator, Bagnon…), which it finds as the large visible window with "bank" in its name. `/ta bankframe` (or the Options tab) shows which window it attached to. If none is found it opens in a default spot; unlock it and drag it where you want.
 
 ### Theme
 

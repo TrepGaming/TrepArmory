@@ -25,10 +25,17 @@ proxyMT = {
 }
 
 local eventFrames = {}
-local frameLog = {}
-function CreateFrame(kind, name, _, template)
+local frameLog, uiChildren = {}, {}
+function CreateFrame(kind, name, parent, template)
     local f = proxy()
     table.insert(frameLog, { frame = f, kind = kind, template = template })
+    if parent ~= nil and parent == UIParent then table.insert(uiChildren, f) end
+    rawset(f, "GetName", function() return name end)
+    rawset(f, "SetSize", function(self, w, h) self._w, self._h = w, h end)
+    rawset(f, "GetWidth", function(self) return self._w or 0 end)
+    rawset(f, "GetHeight", function(self) return self._h or 0 end)
+    rawset(f, "IsVisible", function(self) return rawget(self, "_shown") or false end)
+    rawset(f, "IsForbidden", function() return false end)
     local scripts = {}
     rawset(f, "SetScript", function(_, s, fn) scripts[s] = fn end)
     rawset(f, "HookScript", function(_, s, fn) scripts[s] = fn end)
@@ -79,7 +86,8 @@ local timers, tickers = {}, {}
 
 DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) table.insert(W.chat, m) end }
 UIParent = proxy(); rawset(UIParent, "GetHeight", function() return 800 end)
-rawset(UIParent, "GetEffectiveScale", function() return 1 end); GameTooltip = proxy(); UISpecialFrames = {}; PaperDollFrame = proxy(); SlashCmdList = {}
+rawset(UIParent, "GetEffectiveScale", function() return 1 end);
+rawset(UIParent, "GetChildren", function() return unpack(uiChildren) end); GameTooltip = proxy(); UISpecialFrames = {}; PaperDollFrame = proxy(); SlashCmdList = {}
 function GameTooltip_Hide() end
 function StaticPopup_ShowGenericConfirmation(_, cb) cb() end   -- auto-accept
 StaticPopupDialogs = {}; OKAY = "Okay"
@@ -631,7 +639,26 @@ ns:Fire("BANKPANEL_CHANGED")
 check(panel._point[2] == EUI_BankFrame, "prefers EllesmereUI's bank window when it's showing")
 EUI_BankFrame:Hide(); BankFrame:Hide()
 ns:Fire("BANKPANEL_CHANGED")
-check(panel._point[2] == UIParent, "floats on its own when no known bank window is showing")
+check(panel._point[2] == UIParent, "floats on its own when no bank window is showing")
+
+-- Baganator (or any bag addon): found by name + size among UIParent's children
+local guild = CreateFrame("Frame", "SomeGuildBankFrame", UIParent); guild:SetSize(600, 500); guild:Show()
+local tiny = CreateFrame("Frame", "Baganator_BankTabButton", UIParent); tiny:SetSize(30, 30); tiny:Show()
+local bagBank = CreateFrame("Frame", "Baganator_SingleViewBankViewFrameblizzard", UIParent)
+bagBank:SetSize(500, 400)
+ns:Fire("BANKPANEL_CHANGED")
+check(panel._point[2] == UIParent, "a hidden bag-addon bank window isn't used")
+bagBank:Show()
+ns:Fire("BANKPANEL_CHANGED")
+check(panel._point[2] == bagBank and ns.BankPanel.hostName == "Baganator_SingleViewBankViewFrameblizzard",
+    "attaches to a bag addon's bank window (not a guild bank, not a small button)")
+bpo.side = "LEFT"; ns:Fire("BANKPANEL_CHANGED")
+check(panel._point[2] == bagBank and panel._point[1] == "TOPRIGHT", "side choice applies to the bag addon's window")
+bpo.side = "RIGHT"
+local bigger = CreateFrame("Frame", "OtherBankWindow", UIParent); bigger:SetSize(900, 700); bigger:Show()
+ns:Fire("BANKPANEL_CHANGED")
+check(panel._point[2] == bigger, "largest bank-named window wins")
+bigger:Hide(); bagBank:Hide(); guild:Hide()
 BankFrame:Show()
 
 bpo.enabled = false; ns:Fire("BANKPANEL_CHANGED")

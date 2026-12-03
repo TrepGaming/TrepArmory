@@ -4,9 +4,10 @@
 -- by default; Options lets you pick any side, or unlock it and drag it to a
 -- custom position (remembered).
 --
--- It attaches to whichever known bank window is showing: Blizzard's BankFrame
--- or EllesmereUI Bags' EUI_BankFrame. With another bag addon it floats on its
--- own (default position, or wherever you drag it).
+-- It attaches to whichever bank window is showing: EllesmereUI Bags'
+-- EUI_BankFrame or Blizzard's BankFrame by name, otherwise any bag addon's bank
+-- window (Baganator, Bagnon...) found by looking for a large, visible top-level
+-- frame with "bank" in its name. If none is found it floats on its own.
 
 local _, ns = ...
 local BankPanel = {}
@@ -23,11 +24,36 @@ local panel
 
 local function opts() return ns.db.options.bankPanel end
 
+local function usable(f)
+    return f and not (f.IsForbidden and f:IsForbidden()) and f.IsVisible and f:IsVisible()
+end
+
+-- A bag addon's bank window: a visible top-level frame named like "...Bank..."
+-- (not a guild bank, not ours), big enough to be a window. Largest wins.
+local function scanForBankWindow()
+    local best, bestArea
+    for _, f in ipairs({ UIParent:GetChildren() }) do
+        if usable(f) and f ~= panel then
+            local name = f.GetName and f:GetName()
+            local lower = type(name) == "string" and name:lower()
+            if lower and lower:find("bank", 1, true) and not lower:find("guild", 1, true)
+                and not lower:find("trepar", 1, true) then
+                local w, h = f:GetWidth() or 0, f:GetHeight() or 0
+                if w >= 150 and h >= 100 and (not bestArea or w * h > bestArea) then
+                    best, bestArea = f, w * h
+                end
+            end
+        end
+    end
+    return best
+end
+
 function BankPanel:FindHost()
     for _, name in ipairs(HOST_FRAMES) do
         local f = _G[name]
-        if f and f.IsShown and f:IsShown() then return f end
+        if usable(f) then return f end
     end
+    return scanForBankWindow()
 end
 
 ---------------------------------------------------------------------------
@@ -51,6 +77,11 @@ function BankPanel:Place()
     elseif host then
         local a = ANCHORS[o.side] or ANCHORS.RIGHT
         panel:SetPoint(a[1], host, a[2], a[3], a[4])
+        -- Follow the bank window if its addon moves or resizes it after opening.
+        if not host.trepArmoryHooked then
+            host.trepArmoryHooked = true
+            host:HookScript("OnSizeChanged", function() if panel:IsShown() then BankPanel:Place() end end)
+        end
     else
         panel:SetPoint("LEFT", UIParent, "CENTER", 200, 0)
     end
@@ -58,6 +89,7 @@ function BankPanel:Place()
         panel:SetFrameStrata(host:GetFrameStrata())
         panel:SetFrameLevel(host:GetFrameLevel() + 10)
     end
+    self.hostName = host and host:GetName() or nil
     panel:SetMovable(o.unlocked)
     panel.unlockHint:SetShown(o.unlocked)
 end
@@ -186,9 +218,12 @@ ns:RegisterCallback("BANK_STATE_CHANGED", function()
         C_Timer.After(0.1, function()
             if ns.Bank.isOpen then BankPanel:Show() end
         end)
-        C_Timer.After(0.6, function()
-            if ns.Bank.isOpen and panel and panel:IsShown() then BankPanel:Place() end
-        end)
+        -- Some bag addons build or position their bank window a little later.
+        for _, delay in ipairs({ 0.5, 1.5 }) do
+            C_Timer.After(delay, function()
+                if ns.Bank.isOpen and panel and panel:IsShown() then BankPanel:Place() end
+            end)
+        end
     else
         BankPanel:Hide()
     end

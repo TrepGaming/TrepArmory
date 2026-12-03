@@ -250,6 +250,8 @@ SlashCmdList.TREPARMORY = function(msg)
         ns:Fire("ARMORYBAR_CHANGED")
     elseif cmd == "status" then
         ns.Rules:PrintStatus()
+    elseif cmd == "bankframe" then
+        ns:Print("Bank panel is attached to: %s", ns.BankPanel.hostName or "nothing (floating)")
     elseif cmd == "debug" then
         ns.debug = not ns.debug
         ns:Print("Debug %s.", ns.debug and "on" or "off")

@@ -763,12 +763,15 @@ function optionsPanel:Refresh()
     if b.custom then self.side:SetDefaultText("Custom") end
     self.unlock:SetChecked(b.unlocked)
     self.resetPos:SetEnabled(b.custom ~= nil)
+    local host = ns.BankPanel and ns.BankPanel.hostName
+    local hostLine = host and ("Last attached to: " .. host)
+        or "No bank window detected yet (open your bank)."
     if b.custom then
         self.posNote:SetText("Custom position (dragged). Pick a side or Reset position to attach it again.")
     elseif b.unlocked then
-        self.posNote:SetText("Unlocked: open your bank and drag the panel where you want it.")
+        self.posNote:SetText("Unlocked: open your bank and drag the panel where you want it.\n" .. hostLine)
     else
-        self.posNote:SetText("")
+        self.posNote:SetText(hostLine)
     end
 end
 
