@@ -13,7 +13,7 @@ local BankPanel = {}
 ns.BankPanel = BankPanel
 local W = ns.W
 
-local WIDTH = 300
+local WIDTH = 350
 local ROW_HEIGHT = 30
 local MAX_VISIBLE_ROWS = 10
 local GAP = 4
@@ -89,6 +89,10 @@ local function buildRow(parent)
     row.toBank:SetHeight(20)
     row.toBank:SetPoint("RIGHT", row.toBags, "LEFT", -2, 0)
     W.Tooltip(row.toBank, "To Bank", "Move this set's bagged items into your bank. Items you're wearing stay on.")
+    row.equip = W.Button(row, "Equip", 48, function() ns.Sets:Equip(row.setID, "bank panel") end)
+    row.equip:SetHeight(20)
+    row.equip:SetPoint("RIGHT", row.toBank, "LEFT", -6, 0)
+    W.Tooltip(row.equip, "Equip", "Equip this set. With the bank open, items in the bank can be equipped directly.")
     return row
 end
 
@@ -148,6 +152,7 @@ function BankPanel:Refresh()
         row.counts:SetText(("Bags %d  ·  Bank %d"):format(c.bags, c.bank))
         row.toBank:SetEnabled(not busy and (c.bags > 0 or set.isEquipped))
         row.toBags:SetEnabled(not busy and c.bank > 0)
+        row.equip:SetEnabled(not set.isEquipped)
         row:Show()
     end
     for i = #sets + 1, #panel.rows do panel.rows[i]:Hide() end

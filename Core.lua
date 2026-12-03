@@ -22,6 +22,15 @@ local ACCOUNT_DEFAULTS = {
             unlocked = false,       -- draggable
             custom = nil,           -- { point, relativePoint, x, y } once dragged
         },
+        armoryBar = {
+            shown = true,
+            locked = false,
+            scale = 1,
+            alwaysOffhand = false,  -- otherwise hidden while wielding a two-hander
+            -- slots on the bar (false = removed); trinkets and weapons by default
+            slots = { [13] = true, [14] = true, [16] = true, [17] = true },
+            point = nil,            -- { point, relativePoint, x, y } once dragged
+        },
     },
 }
 
@@ -185,6 +194,7 @@ local HELP = {
     "/ta savebars <name>  -  save your action bars as a named layout",
     "/ta loadbars <name>  -  load a saved bar layout",
     "/ta rules on|off  -  turn automatic rule swaps on or off",
+    "/ta bar  -  show or hide the Armory Bar;  /ta bar lock|unlock",
     "/ta status  -  show which rule is active and what is queued",
 }
 
@@ -231,6 +241,13 @@ SlashCmdList.TREPARMORY = function(msg)
         ns:Print("Automatic rules %s.", ns.db.options.rulesEnabled and "|cff00ff00on|r" or "|cffff4040off|r")
         ns.Rules:RequestEvaluate()
         ns:Fire("OPTIONS_CHANGED")
+    elseif cmd == "bar" then
+        local o = ns.db.options.armoryBar
+        local arg = rest:lower()
+        if arg == "lock" then o.locked = true
+        elseif arg == "unlock" then o.locked = false; o.shown = true
+        else o.shown = not o.shown end
+        ns:Fire("ARMORYBAR_CHANGED")
     elseif cmd == "status" then
         ns.Rules:PrintStatus()
     elseif cmd == "debug" then

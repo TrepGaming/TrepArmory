@@ -109,56 +109,201 @@ end
 
 ---------------------------------------------------------------------------
 -- Rules panel
+-- Left: the rule list (first match wins), with up/down arrows on each row and
+-- New / Delete underneath. Right: an editor working on a copy of the rule;
+-- nothing changes until Save.
 ---------------------------------------------------------------------------
-local rulesPanel = { selectedID = nil }
-local STATE_CHOICES = { { "any", "—" }, { "yes", "Yes" }, { "no", "No" } }
+local rulesPanel = { selectedID = nil, draft = nil, dirty = false }
+UI.rulesPanel = rulesPanel
+local MAX_CONDITIONS = 9
+local LIST_ROW = 22
 
-function rulesPanel:Selected()
-    return self.selectedID and ns.Rules:Get(self.selectedID)
+function rulesPanel:MarkDirty()
+    self.dirty = true
+    self:RefreshEditor()
 end
 
-function rulesPanel:ConditionState(key)
-    local r = self:Selected()
-    local cond = r and ns.Rules:GetCondition(r, key)
-    if not cond then return "any" end
-    return cond.negate and "no" or "yes"
-end
-
-function rulesPanel:SetConditionState(key, value)
-    local r = self:Selected()
-    if not r then return end
-    if value == "any" then
-        ns.Rules:SetCondition(r, key, nil)
+-- Run fn now, or after confirming that unsaved edits may be thrown away.
+function rulesPanel:LeaveDraft(fn)
+    if self.draft and self.dirty then
+        Confirm(("Discard unsaved changes to '%s'?"):format(self.draft.name or "this rule"), function()
+            self.dirty = false
+            fn()
+        end)
     else
-        local old = ns.Rules:GetCondition(r, key)
-        ns.Rules:SetCondition(r, key, {
-            negate = (value == "no"), arg = old and old.arg or nil, argName = old and old.argName or nil,
-        })
+        fn()
     end
 end
 
--- Picking a choice (a form, Primary/Secondary) turns the condition on as Yes if it was off.
-function rulesPanel:SetConditionChoice(key, value, text)
-    local r = self:Selected()
-    if not r then return end
-    local old = ns.Rules:GetCondition(r, key)
-    ns.Rules:SetCondition(r, key, { negate = old and old.negate or false, arg = value, argName = text })
+function rulesPanel:Open(rule)
+    self.draft = rule and ns.Rules:Copy(rule) or ns.Rules:NewDraft()
+    self.selectedID = rule and rule.id or nil
+    self.dirty = rule == nil   -- a new rule isn't kept until it's saved
+    self:Refresh()
 end
 
-function rulesPanel:SetConditionText(key, text)
-    local r = self:Selected()
-    local cond = r and ns.Rules:GetCondition(r, key)
-    if cond and cond.arg ~= text then
-        cond.arg = text
-        if key == "lua" and text ~= "" then
-            local fn, err = ns.Conditions:Compile(text)
-            if not fn then ns:Print("Lua test doesn't compile: %s", tostring(err)) end
+function rulesPanel:Save()
+    local d = self.draft
+    if not d then return end
+    if not ns.Sets:Resolve(d.setID, d.setName) then
+        ns.W.Alert("Choose the set this rule should equip before saving.")
+        return
+    end
+    local rule = ns.Rules:Save(d)
+    self.dirty = false
+    self:Open(rule)
+    ns:Print("Saved rule '%s'.", rule.name)
+end
+
+---- condition rows -------------------------------------------------------
+local function conditionTypeMenu(row)
+    return function(_, root)
+        local function add(menu, key)
+            local def = ns.Conditions:Get(key)
+            menu:CreateRadio(def.label,
+                function(k) return row.cond and row.cond.key == k end,
+                function(k)
+                    if row.cond.key ~= k then
+                        row.cond.key, row.cond.negate, row.cond.arg, row.cond.argName = k, false, nil, nil
+                        rulesPanel:MarkDirty()
+                    end
+                end,
+                key)
         end
-        ns:Fire("RULES_CHANGED")
-        ns.Rules:RequestEvaluate()
+        for _, entry in ipairs(ns.Conditions.MENU) do
+            if type(entry) == "table" then
+                local sub = root:CreateButton(entry[1])
+                for _, key in ipairs(entry[2]) do add(sub, key) end
+            else
+                add(root, entry)
+            end
+        end
     end
 end
 
+local function buildConditionRow(parent)
+    local row = CreateFrame("Frame", nil, parent)
+    row:SetSize(420, 26)
+
+    row.kind = Dropdown(row, 140, "Choose condition…", conditionTypeMenu(row))
+    row.kind:SetPoint("LEFT", 0, 0)
+    row.kind:SetSelectionTranslator(function(selection) return ns.Conditions:Title(selection.data) end)
+
+    row.test = Dropdown(row, 140, "—", function(_, root)
+        local def = row.cond and ns.Conditions:Get(row.cond.key)
+        if not def then return end
+        for _, choice in ipairs({ { false, def.ifText }, { true, def.ifNotText } }) do
+            root:CreateRadio(choice[2],
+                function(neg) return row.cond.negate == neg end,
+                function(neg) row.cond.negate = neg; rulesPanel:MarkDirty() end,
+                choice[1])
+        end
+    end)
+    row.test:SetPoint("LEFT", row.kind, "RIGHT", 6, 0)
+
+    row.choice = Dropdown(row, 104, "Choose…", function(_, root)
+        local def = row.cond and ns.Conditions:Get(row.cond.key)
+        if not (def and def.choices) then return end
+        local choices = def.choices()
+        if #choices == 0 then root:CreateTitle("None available") end
+        for _, c in ipairs(choices) do
+            root:CreateRadio(c.text,
+                function(value) return tonumber(row.cond.arg) == value end,
+                function(value) row.cond.arg, row.cond.argName = value, c.text; rulesPanel:MarkDirty() end,
+                c.value)
+        end
+    end)
+    row.choice:SetPoint("LEFT", row.test, "RIGHT", 6, 0)
+
+    row.text = EditBox(row, 98, function(text)
+        if row.cond and (row.cond.arg or "") ~= text then
+            row.cond.arg = text
+            if row.cond.key == "lua" and text ~= "" then
+                local fn, err = ns.Conditions:Compile(text)
+                if not fn then ns:Print("Lua test doesn't compile: %s", tostring(err)) end
+            end
+            rulesPanel:MarkDirty()
+        end
+    end)
+    row.text:SetPoint("LEFT", row.test, "RIGHT", 12, 0)
+
+    row.remove = CreateFrame("Button", nil, row, "UIPanelCloseButtonNoScripts")
+    row.remove:SetSize(22, 22)
+    row.remove:SetPoint("RIGHT", 0, 0)
+    row.remove:SetScript("OnClick", function()
+        local list = rulesPanel.draft.conditions
+        for i, c in ipairs(list) do
+            if c == row.cond then table.remove(list, i); break end
+        end
+        rulesPanel:MarkDirty()
+    end)
+    Tooltip(row.remove, "Remove this condition")
+    ns.Skin:Apply("CloseButton", row.remove)
+    return row
+end
+
+local function updateConditionRow(row, cond)
+    row.cond = cond
+    local def = cond.key and ns.Conditions:Get(cond.key)
+    row.kind:GenerateMenu()
+    row.test:SetShown(def ~= nil)
+    if def then row.test:GenerateMenu() end
+    local argType = def and def.argType
+    row.choice:SetShown(argType == "choice")
+    if argType == "choice" then
+        row.choice:SetDefaultText(cond.argName or "Choose…")   -- a saved form you no longer know still shows
+        row.choice:GenerateMenu()
+    end
+    row.text:SetShown(argType == "text" or argType == "lua")
+    if row.text:IsShown() then
+        if not row.text:HasFocus() then row.text:SetText(cond.arg or "") end
+        if def.argHint then Tooltip(row.text, def.label, def.argHint) end
+    end
+    row:Show()
+end
+
+---- list rows ------------------------------------------------------------
+local function arrowButton(parent, dir, onClick)
+    local b = CreateFrame("Button", nil, parent)
+    b:SetSize(14, 11)
+    local atlas = dir == "up" and "minimal-scrollbar-arrow-top" or "minimal-scrollbar-arrow-bottom"
+    b:SetNormalAtlas(atlas)
+    b:SetHighlightAtlas(atlas .. "-over")
+    b:SetPushedAtlas(atlas .. "-down")
+    b:SetScript("OnClick", onClick)
+    Tooltip(b, dir == "up" and "Move up (checked earlier)" or "Move down (checked later)")
+    return b
+end
+
+local function buildListRow(parent)
+    local b = CreateFrame("Button", nil, parent)
+    b:SetSize(184, LIST_ROW - 1)
+    local hl = b:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints()
+    hl:SetColorTexture(1, 1, 1, 0.08)
+    b.sel = b:CreateTexture(nil, "BACKGROUND")
+    b.sel:SetAllPoints()
+    b.sel:SetColorTexture(0.3, 0.6, 1, 0.25)
+    b.text = Label(b, "", "GameFontHighlightSmall")
+    b.text:SetPoint("LEFT", 6, 0)
+    b.text:SetPoint("RIGHT", -36, 0)
+    b.text:SetWordWrap(false)
+    b.down = arrowButton(b, "down", function()
+        ns.Rules:Move(b.ruleID, 1)
+    end)
+    b.down:SetPoint("RIGHT", -4, 0)
+    b.up = arrowButton(b, "up", function()
+        ns.Rules:Move(b.ruleID, -1)
+    end)
+    b.up:SetPoint("RIGHT", b.down, "LEFT", -2, 0)
+    b:SetScript("OnClick", function()
+        if b.ruleID == rulesPanel.selectedID and not b.isNew then return end
+        rulesPanel:LeaveDraft(function() rulesPanel:Open(b.ruleID and ns.Rules:Get(b.ruleID)) end)
+    end)
+    return b
+end
+
+---- build ----------------------------------------------------------------
 function rulesPanel:Build(parent)
     local p = CreateFrame("Frame", nil, parent)
     p:SetAllPoints()
@@ -166,54 +311,51 @@ function rulesPanel:Build(parent)
 
     local listLabel = Label(p, "Rules (first match wins)", "GameFontNormalSmall")
     listLabel:SetPoint("TOPLEFT", 12, -8)
-    self.listScroll = ScrollArea(p, 180, HEIGHT - 150)
+    self.listScroll = ScrollArea(p, 186, HEIGHT - 140)
     self.listScroll:SetPoint("TOPLEFT", 10, -26)
-    self.listButtons = {}
+    self.listRows = {}
 
-    local new = Button(p, "New", 60, function()
-        self.selectedID = ns.Rules:Create().id
-        self:Refresh()
+    local new = Button(p, "New", 80, function()
+        self:LeaveDraft(function() self:Open(nil) end)
     end)
-    new:SetPoint("BOTTOMLEFT", 10, 34)
-    local up = Button(p, "Up", 44, function() if self.selectedID then ns.Rules:Move(self.selectedID, -1) end end)
-    up:SetPoint("LEFT", new, "RIGHT", 2, 0)
-    local down = Button(p, "Down", 50, function() if self.selectedID then ns.Rules:Move(self.selectedID, 1) end end)
-    down:SetPoint("LEFT", up, "RIGHT", 2, 0)
-    local del = Button(p, "Delete", 60, function()
-        local r = self:Selected()
-        if r then
-            Confirm(("Delete rule '%s'?"):format(r.name), function()
-                ns.Rules:Delete(r.id)
-                self.selectedID = nil
+    new:SetPoint("BOTTOMLEFT", 10, 10)
+    local del = Button(p, "Delete", 80, function()
+        local rule = self.selectedID and ns.Rules:Get(self.selectedID)
+        if rule then
+            Confirm(("Delete rule '%s'?"):format(rule.name), function()
+                ns.Rules:Delete(rule.id)
+                self.draft, self.selectedID, self.dirty = nil, nil, false
                 self:Refresh()
             end)
+        elseif self.draft then   -- an unsaved new rule: just drop it
+            self.draft, self.dirty = nil, false
+            self:Refresh()
         end
     end)
-    del:SetPoint("TOPLEFT", new, "BOTTOMLEFT", 0, -2)
+    del:SetPoint("LEFT", new, "RIGHT", 6, 0)
+    self.deleteButton = del
 
+    -- Editor
     local ed = CreateFrame("Frame", nil, p)
-    ed:SetPoint("TOPLEFT", 220, -8)
+    ed:SetPoint("TOPLEFT", 222, -8)
     ed:SetPoint("BOTTOMRIGHT", -12, 8)
     self.editor = ed
 
     local nameLabel = Label(ed, "Name", "GameFontNormalSmall")
     nameLabel:SetPoint("TOPLEFT", 0, -4)
     self.nameBox = EditBox(ed, 220, function(text)
-        local r = self:Selected()
-        if r and text ~= "" and text ~= r.name then
-            r.name = text
-            ns:Fire("RULES_CHANGED")
+        if self.draft and text ~= "" and text ~= self.draft.name then
+            self.draft.name = text
+            self:MarkDirty()
         end
     end)
     self.nameBox:SetPoint("LEFT", nameLabel, "RIGHT", 14, 0)
+    self.nameBox:SetScript("OnTextChanged", function(box, userInput)
+        if userInput and self.draft then self.draft.name = box:GetText(); self.dirty = true; self:RefreshSaveState() end
+    end)
 
     self.enabled = Check(ed, "Enabled", function(checked)
-        local r = self:Selected()
-        if r then
-            r.enabled = checked
-            ns:Fire("RULES_CHANGED")
-            ns.Rules:RequestEvaluate()
-        end
+        if self.draft then self.draft.enabled = checked and true or false; self:MarkDirty() end
     end)
     self.enabled:SetPoint("LEFT", self.nameBox, "RIGHT", 10, 0)
 
@@ -224,8 +366,11 @@ function rulesPanel:Build(parent)
         if #sets == 0 then root:CreateTitle("No Equipment Manager sets") end
         for _, set in ipairs(sets) do
             root:CreateRadio(set.name,
-                function(id) local r = self:Selected(); return r and r.setID == id end,
-                function(id) local r = self:Selected(); if r then ns.Rules:SetSet(r, id) end end,
+                function(id) return self.draft and self.draft.setID == id end,
+                function(id)
+                    self.draft.setID, self.draft.setName = id, ns.Sets:GetName(id)
+                    self:MarkDirty()
+                end,
                 set.id)
         end
     end)
@@ -234,132 +379,131 @@ function rulesPanel:Build(parent)
     self.matchText = Label(ed, "", "GameFontHighlightSmall")
     self.matchText:SetPoint("LEFT", self.setDropdown, "RIGHT", 10, 0)
 
-    local condLabel = Label(ed, "Conditions: every one set to Yes or No must hold", "GameFontNormalSmall")
+    local condLabel = Label(ed, "Conditions (all must be true)", "GameFontNormalSmall")
     condLabel:SetPoint("TOPLEFT", setLabel, "BOTTOMLEFT", 0, -20)
+    self.condLabel = condLabel
 
     self.condRows = {}
-    local y = -4
-    for _, def in ipairs(ns.Conditions:All()) do
-        local row = CreateFrame("Frame", nil, ed)
-        row:SetSize(430, 24)
-        row:SetPoint("TOPLEFT", condLabel, "BOTTOMLEFT", 0, y)
-        y = y - 25
-        row.def = def
-
-        row.label = Label(row, def.label, "GameFontHighlightSmall")
-        row.label:SetPoint("LEFT", 0, 0)
-        row.label:SetWidth(130)
-
-        row.state = Dropdown(row, 70, "—", function(_, root)
-            for _, choice in ipairs(STATE_CHOICES) do
-                root:CreateRadio(choice[2],
-                    function(value) return self:ConditionState(def.key) == value end,
-                    function(value) self:SetConditionState(def.key, value) end,
-                    choice[1])
-            end
-        end)
-        row.state:SetPoint("LEFT", 132, 0)
-
-        if def.argType == "choice" then
-            row.choice = Dropdown(row, 170, "Choose…", function(_, root)
-                local choices = def.choices()
-                if #choices == 0 then root:CreateTitle("None available") end
-                for _, c in ipairs(choices) do
-                    root:CreateRadio(c.text,
-                        function(value)
-                            local r = self:Selected()
-                            local cond = r and ns.Rules:GetCondition(r, def.key)
-                            return cond ~= nil and tonumber(cond.arg) == value
-                        end,
-                        function(value) self:SetConditionChoice(def.key, value, c.text) end,
-                        c.value)
-                end
-            end)
-            row.choice:SetPoint("LEFT", row.state, "RIGHT", 8, 0)
-            if def.argHint then Tooltip(row.choice, def.label, def.argHint) end
-        elseif def.argType then
-            row.arg = EditBox(row, def.argType == "lua" and 210 or 170, function(text)
-                self:SetConditionText(def.key, text)
-            end)
-            row.arg:SetPoint("LEFT", row.state, "RIGHT", 12, 0)
-            if def.argHint then Tooltip(row.arg, def.label, def.argHint) end
-        end
-        table.insert(self.condRows, row)
+    for i = 1, MAX_CONDITIONS do
+        local row = buildConditionRow(ed)
+        row:SetPoint("TOPLEFT", condLabel, "BOTTOMLEFT", 0, -6 - (i - 1) * 28)
+        row:Hide()
+        self.condRows[i] = row
     end
+
+    self.addCond = Button(ed, "+ Add condition", 130, function()
+        table.insert(self.draft.conditions, { negate = false })
+        self:MarkDirty()
+    end)
+
+    self.saveButton = Button(ed, "Save", 90, function() self:Save() end)
+    self.saveButton:SetPoint("BOTTOMRIGHT", 0, 2)
+    self.revertButton = Button(ed, "Revert", 80, function()
+        self.dirty = false
+        local rule = self.selectedID and ns.Rules:Get(self.selectedID)
+        if rule then self:Open(rule) else self.draft = nil; self:Refresh() end
+    end)
+    self.revertButton:SetPoint("RIGHT", self.saveButton, "LEFT", -6, 0)
+    self.saveState = Label(ed, "", "GameFontHighlightSmall")
+    self.saveState:SetPoint("RIGHT", self.revertButton, "LEFT", -10, 0)
 
     self.none = Label(p, "Select a rule on the left, or click New.", "GameFontDisable")
     self.none:SetPoint("CENTER", ed, "CENTER")
 end
 
-function rulesPanel:Refresh()
-    if not self.frame then return end
+---- refresh --------------------------------------------------------------
+function rulesPanel:RefreshList()
     local rules = ns.Rules:All()
+    local entries = {}
+    for i, rule in ipairs(rules) do entries[i] = { rule = rule, index = i } end
+    if self.draft and not self.draft.id then table.insert(entries, { new = true }) end
 
     local content = self.listScroll.content
-    for i, rule in ipairs(rules) do
-        local b = self.listButtons[i]
+    for i, e in ipairs(entries) do
+        local b = self.listRows[i]
         if not b then
-            b = CreateFrame("Button", nil, content)
-            b:SetSize(176, 20)
-            b:SetPoint("TOPLEFT", 0, -(i - 1) * 21)
-            b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-            b.sel = b:CreateTexture(nil, "BACKGROUND")
-            b.sel:SetAllPoints()
-            b.sel:SetColorTexture(0.3, 0.6, 1, 0.25)
-            b.text = Label(b, "", "GameFontHighlightSmall")
-            b.text:SetPoint("LEFT", 4, 0)
-            b.text:SetWidth(170)
-            b:SetScript("OnClick", function(btn)
-                self.selectedID = btn.ruleID
-                self:Refresh()
-            end)
-            self.listButtons[i] = b
+            b = buildListRow(content)
+            b:SetPoint("TOPLEFT", 0, -(i - 1) * LIST_ROW)
+            self.listRows[i] = b
         end
-        b.ruleID = rule.id
-        local active = ns.Rules.state.activeRuleID == rule.id
-        local color = not rule.enabled and "|cff777777" or (active and "|cff40ff40" or "|cffffffff")
-        b.text:SetText(("%s%d. %s|r"):format(color, i, rule.name))
-        b.sel:SetShown(rule.id == self.selectedID)
+        b.isNew = e.new
+        if e.new then
+            b.ruleID = nil
+            b.text:SetText("|cffffd100" .. (self.draft.name or "New rule") .. " (unsaved)|r")
+            b.sel:Show()
+            b.up:Hide(); b.down:Hide()
+        else
+            local rule = e.rule
+            b.ruleID = rule.id
+            local active = ns.Rules.state.activeRuleID == rule.id
+            local color = not rule.enabled and "|cff777777" or (active and "|cff40ff40" or "|cffffffff")
+            b.text:SetText(("%s%d. %s|r"):format(color, e.index, rule.name))
+            b.sel:SetShown(rule.id == self.selectedID)
+            b.up:SetShown(e.index > 1)
+            b.down:SetShown(e.index < #rules)
+        end
         b:Show()
     end
-    for i = #rules + 1, #self.listButtons do self.listButtons[i]:Hide() end
-    content:SetHeight(math.max(1, #rules * 21))
+    for i = #entries + 1, #self.listRows do self.listRows[i]:Hide() end
+    content:SetHeight(math.max(1, #entries * LIST_ROW))
+end
 
-    local r = self:Selected()
-    self.editor:SetShown(r ~= nil)
-    self.none:SetShown(r == nil)
-    if not r then return end
+function rulesPanel:RefreshSaveState()
+    self.saveButton:SetEnabled(self.dirty)
+    self.revertButton:SetEnabled(self.dirty)
+    self.saveState:SetText(self.dirty and "|cffff9933Unsaved changes|r" or "|cff888888Saved|r")
+    self:RefreshList()
+end
 
-    if not self.nameBox:HasFocus() then self.nameBox:SetText(r.name) end
-    self.enabled:SetChecked(r.enabled)
+function rulesPanel:RefreshEditor()
+    local d = self.draft
+    self.editor:SetShown(d ~= nil)
+    self.none:SetShown(d == nil)
+    self.deleteButton:SetEnabled(d ~= nil)
+    if not d then return end
+
+    if not self.nameBox:HasFocus() then self.nameBox:SetText(d.name or "") end
+    self.enabled:SetChecked(d.enabled)
     self.setDropdown:GenerateMenu()
 
-    for _, row in ipairs(self.condRows) do
-        row.state:GenerateMenu()
-        local cond = ns.Rules:GetCondition(r, row.def.key)
-        if row.choice then
-            -- A saved form you don't currently know isn't in the menu; still show its name.
-            row.choice:SetDefaultText(cond and cond.argName or "Choose…")
-            row.choice:GenerateMenu()
-        end
-        if row.arg then
-            if not row.arg:HasFocus() then row.arg:SetText(cond and cond.arg or "") end
-            if cond then row.arg:Enable() else row.arg:Disable() end
-            row.arg:SetAlpha(cond and 1 or 0.4)
-        end
+    local n = math.min(#d.conditions, MAX_CONDITIONS)
+    for i, row in ipairs(self.condRows) do
+        if i <= n then updateConditionRow(row, d.conditions[i]) else row:Hide() end
     end
+    self.addCond:ClearAllPoints()
+    self.addCond:SetPoint("TOPLEFT", self.condLabel, "BOTTOMLEFT", 0, -10 - n * 28)
+    self.addCond:SetShown(n < MAX_CONDITIONS)
+
+    self:RefreshSaveState()
     self:RefreshMatch()
 end
 
+function rulesPanel:Refresh()
+    if not self.frame then return end
+    -- The saved rule may have been deleted elsewhere.
+    if self.draft and self.draft.id and not ns.Rules:Get(self.draft.id) then
+        self.draft, self.selectedID, self.dirty = nil, nil, false
+    end
+    self:RefreshList()
+    self:RefreshEditor()
+end
+
 function rulesPanel:RefreshMatch()
-    local r = self:Selected()
-    if not (r and self.matchText) then return end
+    local d = self.draft
+    if not (d and self.matchText) then return end
+    local complete = #d.conditions > 0
+    for _, c in ipairs(d.conditions) do
+        local def = c.key and ns.Conditions:Get(c.key)
+        if not def or (def.argType and (c.arg == nil or c.arg == "")) then complete = false end
+    end
     local text
-    if not ns.Sets:Resolve(r.setID, r.setName) then
+    if not ns.Sets:Resolve(d.setID, d.setName) then
         text = "|cffff8040no set chosen|r"
-    elseif #r.conditions == 0 then
-        text = "|cff888888no conditions|r"
-    elseif ns.Rules:Matches(r) then
+    elseif #d.conditions == 0 then
+        text = "|cff888888add a condition|r"
+    elseif not complete then
+        text = "|cff888888finish the conditions|r"
+    elseif ns.Rules:Matches(d) then
         text = "|cff40ff40true right now|r"
     else
         text = "|cff888888false right now|r"
@@ -635,6 +779,7 @@ local PANELS = {
     { "Sets", setsPanel },
     { "Rules", rulesPanel },
     { "Action Bars", barsPanel },
+    { "Armory Bar", ns.ArmoryBar.OptionsPanel },
     { "Options", optionsPanel },
 }
 
@@ -651,6 +796,28 @@ function UI:ShowPanel(index)
         ns.Skin:SetTabSelection(tabs[i], shown)
     end
     self.current = index
+end
+
+-- Tabs. With the EllesmereUI theme they're plain buttons: Blizzard's
+-- UIPanelButtonTemplate repaints its red art on every enable/show/mouse-up,
+-- which undid EllesmereUI's tab skin on every tab except the selected
+-- (disabled) one.
+function UI:CreateTab(parent, text, onClick)
+    local tab
+    if ns.Skin:Wanted() then
+        tab = CreateFrame("Button", nil, parent)
+        tab:SetNormalFontObject("GameFontNormalSmall")
+        tab:SetHighlightFontObject("GameFontHighlightSmall")
+        tab:SetDisabledFontObject("GameFontHighlightSmall")
+        tab:SetText(text)
+        ns.Skin:Apply("Tab", tab)
+    else
+        tab = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+        tab:SetText(text)
+    end
+    tab:SetSize(110, 22)
+    tab:SetScript("OnClick", onClick)
+    return tab
 end
 
 function UI:Build()
@@ -677,12 +844,8 @@ function UI:Build()
     body:SetPoint("BOTTOMRIGHT", -4, 4)
 
     for i, entry in ipairs(PANELS) do
-        local tab = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-        tab:SetSize(110, 22)
-        tab:SetText(entry[1])
-        tab:SetScript("OnClick", function() UI:ShowPanel(i) end)
+        local tab = UI:CreateTab(frame, entry[1], function() UI:ShowPanel(i) end)
         tab:SetPoint("TOPLEFT", 12 + (i - 1) * 114, -28)
-        ns.Skin:Apply("Tab", tab)
         tabs[i] = tab
         entry[2]:Build(body)
     end

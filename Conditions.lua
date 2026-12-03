@@ -43,12 +43,13 @@ register("mounted",     "Mounted",               nil, function() return IsMounte
 register("swimming",    "Swimming",              nil, function() return IsSwimming() end)
 register("combat",      "In combat",             nil, function() return UnitAffectingCombat("player") end)
 register("resting",     "Resting (inn or city)", nil, function() return IsResting() end)
-register("group",       "In a group",            nil, function() return IsInGroup() end)
-register("raidgroup",   "In a raid group",       nil, function() return IsInRaid() end)
-register("dungeon",     "In a dungeon",          nil, function() return instanceType() == "party" end)
-register("raid",        "In a raid instance",    nil, function() return instanceType() == "raid" end)
-register("battleground","In a battleground",     nil, function() return instanceType() == "pvp" end)
-register("arena",       "In an arena",           nil, function() return instanceType() == "arena" end)
+register("group",       "Any group",             nil, function() return IsInGroup() end)
+register("party",       "Party (5-player)",      nil, function() return IsInGroup() and not IsInRaid() end)
+register("raidgroup",   "Raid group",            nil, function() return IsInRaid() end)
+register("dungeon",     "Dungeon",               nil, function() return instanceType() == "party" end)
+register("raid",        "Raid",                  nil, function() return instanceType() == "raid" end)
+register("battleground","Battleground",          nil, function() return instanceType() == "pvp" end)
+register("arena",       "Arena",                 nil, function() return instanceType() == "arena" end)
 -- Forms/stances are stored by spell (ID + name), not by stance-bar position,
 -- because a druid's bar positions shift as new forms are learned. The name is
 -- compared too, so a form whose spell ID changes but keeps its name still
@@ -91,8 +92,47 @@ register("specgroup", "Specialization", "choice",
         return { { value = 1, text = "Primary" }, { value = 2, text = "Secondary" } }
     end)
 
-register("zone", "Zone / subzone", "text", zoneMatches, "exact name, comma-separated for several")
-register("lua", "Lua test", "lua", nil, "expression, e.g. UnitLevel('player') < 60")
+register("zone", "Zone / subzone", "text", zoneMatches, "Exact zone or subzone name; separate several with commas")
+register("lua", "Lua test", "lua", nil, "A Lua expression, e.g. UnitLevel('player') < 60")
+
+-- How each condition reads in the rule editor: its parent menu (if any), and
+-- the wording of its "If" / "If not" choices.
+local WORDING = {
+    mounted      = { nil,        "If mounted",                 "If not mounted" },
+    swimming     = { nil,        "If swimming",                "If not swimming" },
+    combat       = { nil,        "If in combat",               "If not in combat" },
+    resting      = { nil,        "If resting",                 "If not resting" },
+    group        = { "Group",    "If in any group",            "If not in a group" },
+    party        = { "Group",    "If in a party",              "If not in a party" },
+    raidgroup    = { "Group",    "If in a raid group",         "If not in a raid group" },
+    dungeon      = { "Instance", "If in a dungeon",            "If not in a dungeon" },
+    raid         = { "Instance", "If in a raid",               "If not in a raid" },
+    battleground = { "PvP",      "If in a battleground",       "If not in a battleground" },
+    arena        = { "PvP",      "If in an arena",             "If not in an arena" },
+    form         = { nil,        "If in form / stance",        "If not in form / stance" },
+    specgroup    = { nil,        "If using specialization",    "If not using specialization" },
+    zone         = { nil,        "If in zone",                 "If not in zone" },
+    lua          = { nil,        "If true",                    "If false" },
+}
+for key, w in pairs(WORDING) do
+    byKey[key].parent, byKey[key].ifText, byKey[key].ifNotText = w[1], w[2], w[3]
+end
+
+-- Menu order for the rule editor: top-level conditions and parent groups.
+Conditions.MENU = {
+    "mounted", "swimming", "combat", "resting",
+    { "Group", { "group", "party", "raidgroup" } },
+    { "Instance", { "dungeon", "raid" } },
+    { "PvP", { "battleground", "arena" } },
+    "form", "specgroup", "zone", "lua",
+}
+
+-- "Group: Party (5-player)", "Mounted", ...
+function Conditions:Title(key)
+    local def = byKey[key]
+    if not def then return "?" end
+    return def.parent and (def.parent .. ": " .. def.label) or def.label
+end
 
 ---------------------------------------------------------------------------
 -- Lua tests are compiled once and cached. Errors (including touching a
@@ -145,7 +185,7 @@ end
 function Conditions:Describe(cond)
     local def = byKey[cond.key]
     if not def then return "?" .. tostring(cond.key) end
-    local text = def.label
+    local text = self:Title(cond.key)
     if def.argType and cond.arg and cond.arg ~= "" then
         text = text .. " = " .. tostring(cond.argName or cond.arg)
     end

@@ -4,6 +4,7 @@ An addon for **WoW: Forever** (Interface 16001) built around Blizzard's own **Eq
 
 - **Automatic set swaps.** Rules equip a set while their conditions hold, for example when you're mounted, in Cat Form vs Bear Form, or on your Primary vs Secondary specialization. When a rule stops matching, the set you were wearing comes back.
 - **Bank moves.** When you open the bank, a small TrepArmory panel opens beside it. One click moves a set's items from your bags into the bank, and another brings them back. Items you're wearing are never taken off.
+- **Armory Bar.** A small floating bar: hover the first button to pick an equipment set, hover a trinket or weapon button to swap in another item from your bags, and click a slot to use it. You can add any equipment slot to it.
 - **Saved action bar layouts (optional).** Save your bars under a name and load them whenever you like. A layout is not tied to gear. If you want it to follow a set, turn that on for that layout.
 
 Gear always lives in Blizzard's sets. TrepArmory stores only your rules and bar layouts, and keeps them pointing at the right set through renames and delete-and-recreate.
@@ -13,7 +14,8 @@ Gear always lives in Blizzard's sets. TrepArmory stores only your rules and bar 
 | Where | What |
 |---|---|
 | `/ta` (or the addon compartment button) | Window with the **Sets**, **Rules**, **Action Bars** and **Options** tabs |
-| Bank panel (opens with the bank) | Every set with **To Bank** / **To Bags** |
+| Armory Bar (always on screen) | Sets button + trinket and weapon slots; `/ta bar` shows/hides it, `/ta bar lock` / `unlock` |
+| Bank panel (opens with the bank) | Every set with **Equip** / **To Bank** / **To Bags** |
 | Character pane → Equipment Manager (bank open) | **To Bank** / **From Bank** under Blizzard's Equip / Save act on the selected set |
 | `/ta equip <set>` | Equip a set |
 | `/ta deposit <set>` / `/ta withdraw <set>` | Move a set's items into / out of the bank (bank must be open) |
@@ -23,27 +25,51 @@ Gear always lives in Blizzard's sets. TrepArmory stores only your rules and bar 
 
 ### Rules
 
-Each rule has an **Equip set** and a list of conditions. You can set each condition to **Yes**, **No** or **—** (ignored). A rule matches when every condition that is set holds, and a rule with no conditions never matches. Rules are checked top to bottom and the first match wins. TrepArmory only acts when the matching rule *changes*, so it won't undo a manual swap while a rule is still in effect.
+The **Rules** tab lists your rules on the left. The first match wins, and each row's arrows move a rule up or down. **New** and **Delete** are underneath. Selecting a rule opens it on the right:
+
+- **Name**, **Enabled**, and the **Equip set**, plus a live *true right now* / *false right now* readout.
+- **Conditions**, one per row: `[condition ▾] [If … / If not … ▾] [value]`. All of them must be true. **+ Add condition** adds a row and **×** removes one.
+- **Save** keeps your edits; **Revert** throws them away. Nothing changes until you save. Switching to another rule with unsaved edits asks first.
 
 The available conditions are:
 
 - **Mounted**, **Swimming**, **In combat**, **Resting**
-- **In a group**, **In a raid group**
-- **In a dungeon**, **In a raid instance**, **In a battleground**, **In an arena**
+- **Group** → Any group, Party (5-player), Raid group
+- **Instance** → Dungeon, Raid
+- **PvP** → Battleground, Arena
 - **Stance / form**: pick from the forms or stances you know (Cat Form, Bear Form, Battle Stance, Stealth…). It is stored by spell, so it keeps matching when learning a new form shifts your stance bar.
 - **Specialization**: Primary or Secondary
 - **Zone / subzone**: exact names, comma-separated
 - **Lua test**: for anything else
 
 Examples:
-- *Riding*: Mounted = Yes → equip "Riding" (carrot trinket, spurs)
-- *Cat*: Stance / form = Yes, Cat Form → equip "Feral DPS"
-- *Bear*: Stance / form = Yes, Bear Form → equip "Feral Tank"
-- *Healing*: Specialization = Yes, Secondary → equip "Resto"
+- *Riding*: Mounted → If mounted → equip "Riding" (carrot trinket, spurs)
+- *Cat*: Stance / form → If in form / stance → Cat Form → equip "Feral DPS"
+- *Healing*: Specialization → If using specialization → Secondary → equip "Resto"
+
+TrepArmory only acts when the matching rule *changes*, so it won't undo a manual swap while a rule is still in effect.
+
+### Armory Bar
+
+A small bar that stays on screen.
+
+- **First button (always there):** hover it to see all your equipment sets; click one to equip it. Clicking the button itself opens TrepArmory.
+- **Slot buttons:** trinkets, main hand and off hand by default. Each shows what's equipped. Hover one to see the other items in your bags that fit (and, for trinkets and rings, the one in the other slot), and click one to equip it. Clicking the slot button itself uses the item, the same as `/use 13`.
+- **Off hand** only shows while you aren't wielding a two-hander, unless *Always show the off-hand slot* is on.
+- In combat, weapons swap right away. Trinkets and armor go on as soon as combat ends, because the game doesn't allow those swaps mid-fight.
+
+In **/ta → Armory Bar** you can:
+- show or hide the bar,
+- lock or unlock it. Unlocked, a six-dot grip appears on its left edge to drag it by, with a gold outline; locked, both disappear.
+- set its scale,
+- reset its position,
+- tick any equipment slot to add it to the bar. The bar grows and shrinks to fit.
+
+Because the slot buttons can use items, the bar only rearranges itself out of combat.
 
 ### Bank
 
-With your bank open, **To Bank** moves a set's items from your bags into your character bank tabs. **To Bags** (or **From Bank**) moves the set's banked items into your bags; equip the set afterwards, or let a rule do it.
+With your bank open, **Equip** equips a set, **To Bank** moves a set's items from your bags into your character bank tabs. **To Bags** (or **From Bank**) moves the set's banked items into your bags; equip the set afterwards, or let a rule do it.
 
 - **Worn items stay on.** If the set shares pieces with what you're wearing (say Resto and Cat share a ring), only the pieces in your bags go to the bank. If you're wearing the whole set, a message asks you to equip the set you want to wear first.
 - Items move one at a time, so a full set takes a couple of seconds. The move stops if you close the bank or enter combat, and a chat summary lists anything that couldn't move (for example, because the bank or bags are full).
@@ -57,7 +83,7 @@ It attaches to Blizzard's bank window or EllesmereUI's bank. With another bag ad
 
 ### Theme
 
-TrepArmory uses the default Blizzard look. If EllesmereUI is installed, **Options → Appearance → Theme → Follow EllesmereUI** styles TrepArmory's windows through EllesmereUI's skinning API, including your accent color and font. Reload your UI after changing the theme. EllesmereUI can turn third-party skinning off per addon (*Blizzard Skins+ → Window Skins → Third-Party Addons*); if TrepArmory looks unstyled, check that setting.
+TrepArmory uses the default Blizzard look (the Armory Bar uses a simple dark style). If EllesmereUI is installed, **Options → Appearance → Theme → Follow EllesmereUI** styles TrepArmory's windows through EllesmereUI's skinning API, including your accent color and font. Reload your UI after changing the theme. EllesmereUI can turn third-party skinning off per addon (*Blizzard Skins+ → Window Skins → Third-Party Addons*); if TrepArmory looks unstyled, check that setting.
 
 ### Action bar layouts
 

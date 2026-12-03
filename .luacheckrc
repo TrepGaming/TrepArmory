@@ -17,5 +17,5 @@ read_globals = {
   "ITEM_INVENTORY_BANK_BAG_OFFSET", "INVSLOT_FIRST_EQUIPPED", "INVSLOT_LAST_EQUIPPED", "EQUIPMENT_SET_EMPTY_SLOT",
   "EQUIPMENT_SET_IGNORED_SLOT", "EQUIPMENT_SET_ITEM_MISSING", "IsInventoryItemLocked", "GetInventoryItemID",
   "PickupInventoryItem", "GetTime", "GetShapeshiftFormInfo", "GetNumShapeshiftForms",
-  "StaticPopup_ShowGenericConfirmation", "StaticPopup_Show", "OKAY", "ReloadUI", "EllesmereUI",
+  "StaticPopup_ShowGenericConfirmation", "GetInventoryItemsForSlot", "ITEM_QUALITY_COLORS", "GetInventoryItemTexture", "GetInventorySlotInfo", "GetInventoryItemQuality", "GetInventoryItemCooldown", "StaticPopup_Show", "OKAY", "ReloadUI", "EllesmereUI",
 }

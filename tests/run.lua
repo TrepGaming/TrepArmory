@@ -25,8 +25,10 @@ proxyMT = {
 }
 
 local eventFrames = {}
-function CreateFrame(_, name)
+local frameLog = {}
+function CreateFrame(kind, name, _, template)
     local f = proxy()
+    table.insert(frameLog, { frame = f, kind = kind, template = template })
     local scripts = {}
     rawset(f, "SetScript", function(_, s, fn) scripts[s] = fn end)
     rawset(f, "HookScript", function(_, s, fn) scripts[s] = fn end)
@@ -40,6 +42,11 @@ function CreateFrame(_, name)
     rawset(f, "SetMovable", function(self, v) self._movable = v end)
     rawset(f, "GetFrameLevel", function() return 5 end)
     rawset(f, "GetFrameStrata", function() return "MEDIUM" end)
+    rawset(f, "GetCenter", function() return 500, 200 end)
+    rawset(f, "GetEffectiveScale", function() return 1 end)
+    rawset(f, "IsMouseOver", function() return false end)
+    rawset(f, "SetScale", function(self, v) self._scale = v end)
+    rawset(f, "SetAttribute", function(self, k, v) self._attr = self._attr or {}; self._attr[k] = v end)
     rawset(f, "_scripts", scripts)
     if name then _G[name] = f end
     return f
@@ -71,7 +78,8 @@ local W = {
 local timers, tickers = {}, {}
 
 DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) table.insert(W.chat, m) end }
-UIParent = proxy(); GameTooltip = proxy(); UISpecialFrames = {}; PaperDollFrame = proxy(); SlashCmdList = {}
+UIParent = proxy(); rawset(UIParent, "GetHeight", function() return 800 end)
+rawset(UIParent, "GetEffectiveScale", function() return 1 end); GameTooltip = proxy(); UISpecialFrames = {}; PaperDollFrame = proxy(); SlashCmdList = {}
 function GameTooltip_Hide() end
 function StaticPopup_ShowGenericConfirmation(_, cb) cb() end   -- auto-accept
 StaticPopupDialogs = {}; OKAY = "Okay"
@@ -81,6 +89,9 @@ function ReloadUI() end
 
 -- EllesmereUI's public skinning API: record every primitive call.
 local skinCalls, skinCallback = {}, nil
+local function skinnedWith(kind, widget)
+    for _, call in ipairs(skinCalls) do if call[1] == kind and call[2] == widget then return true end end
+end
 local function skinCount(kind) local n = 0; for _, c in ipairs(skinCalls) do if c[1] == kind then n = n + 1 end end; return n end
 local facade = setmetatable({ apiVersion = 4, IsEnabled = function() return true end }, {
     __index = function(_, kind) return function(widget) table.insert(skinCalls, { kind, widget }) end end,
@@ -191,7 +202,17 @@ C_SpellBook = { IsSpellKnown = function(id) return W.known[id] == true end }
 C_Item = {
     PickupItem = function(id) W.cursor = { "item", id } end,
     GetItemNameByID = function(id) return "Item" .. id end,
+    GetItemIconByID = function() return 1 end,
+    GetItemQualityByID = function() return 3 end,
+    GetItemInfoInstant = function(id) return id, "Weapon", "x", W.equipLoc[id] or "INVTYPE_WEAPON" end,
 }
+W.equipLoc = {}          -- itemID -> INVTYPE_*
+W.fits = {}              -- itemID -> { [invSlot] = true }
+ITEM_QUALITY_COLORS = { [3] = { r = 0, g = 0.4, b = 1 } }
+function GetInventoryItemTexture(_, slot) return W.worn[slot] and 1 or nil end
+function GetInventorySlotInfo() return 0, "empty" end
+function GetInventoryItemQuality(_, slot) return W.worn[slot] and 3 or nil end
+function GetInventoryItemCooldown() return 0, 0, 1 end
 
 -- Containers / inventory. Cursor holds { "item", itemID, from = {bag, slot} or {inv = slot} }.
 Enum = { BagIndex = { Backpack = 0, Bag_4 = 4, ReagentBag = 5, CharacterBankTab_1 = 6, CharacterBankTab_9 = 14 },
@@ -218,7 +239,7 @@ C_Container = {
         return id and { itemID = id, isLocked = W.locks[b .. ":" .. s] ~= nil } or nil
     end,
     PickupContainerItem = function(b, s)
-        assert(not W.combat, "moving items in combat")
+
         local c = bag(b)
         if W.cursor and W.cursor[1] == "item" then
             if W.bankRefuses and b >= 6 then return end      -- leave it on the cursor
@@ -236,9 +257,34 @@ C_Container = {
 C_Bank = { FetchPurchasedBankTabIDs = function() return { 6, 7 } end }
 function GetInventoryItemID(_, slot) return W.worn[slot] end
 function IsInventoryItemLocked() return false end
+local WEAPON = { [16] = true, [17] = true, [18] = true }
 function PickupInventoryItem(slot)
-    assert(not W.combat, "unequipping in combat")
-    if W.worn[slot] then W.cursor = { "item", W.worn[slot], from = { inv = slot } } end
+    assert(not W.combat or WEAPON[slot], "armor/trinket change in combat")
+    if W.cursor and W.cursor[1] == "item" then   -- equip what's on the cursor, swapping
+        local old = W.worn[slot]
+        W.worn[slot] = W.cursor[2]
+        local from = W.cursor.from
+        if from.inv then W.worn[from.inv] = old else bag(from[1]).items[from[2]] = old end
+        W.cursor = nil
+    elseif W.worn[slot] then
+        W.cursor = { "item", W.worn[slot], from = { inv = slot } }
+    end
+end
+function GetInventoryItemsForSlot(invSlot, out)
+    for inv, id in pairs(W.worn) do
+        if W.fits[id] and W.fits[id][invSlot] then out[ITEM_INVENTORY_LOCATION_PLAYER + inv] = id end
+    end
+    for b, c in pairs(W.containers) do
+        for s, id in pairs(c.items) do
+            if W.fits[id] and W.fits[id][invSlot] then
+                if b >= 6 then
+                    out[ITEM_INVENTORY_LOCATION_BANK + ITEM_INVENTORY_LOCATION_BAGS + (b - 5) * 256 + s] = id
+                else
+                    out[ITEM_INVENTORY_LOCATION_PLAYER + ITEM_INVENTORY_LOCATION_BAGS + b * 256 + s] = id
+                end
+            end
+        end
+    end
 end
 
 -- Equipment Manager: set.items[invSlot] = itemID; locations are computed from where the items are now.
@@ -301,7 +347,7 @@ TrepArmoryCharDB = {
 
 local ns = {}
 for _, file in ipairs({ "Core.lua", "Skin.lua", "Widgets.lua", "Sets.lua", "Bars.lua", "Bank.lua",
-    "Conditions.lua", "Rules.lua", "UI.lua", "BankPanel.lua" }) do
+    "Conditions.lua", "Rules.lua", "ArmoryBar.lua", "UI.lua", "BankPanel.lua" }) do
     local chunk = assert(loadfile(file))
     chunk("TrepArmory", ns)
 end
@@ -597,6 +643,118 @@ check(not panel:IsShown(), "closes with the bank")
 fire("BANKFRAME_OPENED"); flush()
 
 ---------------------------------------------------------------------------
+-- 5c. Rule drafts: nothing changes until Save
+---------------------------------------------------------------------------
+local draft = ns.Rules:Copy(catRule)
+draft.name = "Cat (edited)"
+draft.conditions[1].arg, draft.conditions[1].argName = 5487, "Bear Form"
+check(catRule.name ~= "Cat (edited)" and catRule.conditions[1].arg == 768, "editing a draft leaves the rule alone")
+ns.Rules:Save(draft)
+check(catRule.name == "Cat (edited)" and catRule.conditions[1].arg == 5487, "Save writes the draft back")
+
+local nd = ns.Rules:NewDraft()
+local countBefore = #ns.Rules:All()
+nd.setID = RIDING
+table.insert(nd.conditions, { key = "party", negate = false })
+table.insert(nd.conditions, { negate = false })   -- unfinished row
+local saved = ns.Rules:Save(nd)
+check(#ns.Rules:All() == countBefore + 1 and #saved.conditions == 1, "new draft saved; unfinished rows dropped")
+check(ns.Conditions:Get("party").parent == "Group" and ns.Conditions:Title("party") == "Group: Party (5-player)",
+    "party sits under the Group parent")
+check(ns.Conditions:Get("dungeon").parent == "Instance" and ns.Conditions:Get("arena").parent == "PvP",
+    "dungeon under Instance, arena under PvP")
+check(ns.Conditions:Get("mounted").ifText == "If mounted" and ns.Conditions:Get("mounted").ifNotText == "If not mounted",
+    "If / If not wording")
+ns.Rules:Delete(saved.id)
+
+-- the rules tab: open, edit, discard vs save
+local rp = ns.UI.rulesPanel
+ns.UI:Toggle(); ns.UI:ShowPanel(2)
+rp:Open(catRule)
+rp.draft.name = "Changed"; rp:MarkDirty()
+check(rp.dirty and catRule.name == "Cat (edited)", "rules tab edits a draft and marks it unsaved")
+rp:LeaveDraft(function() rp:Open(bearRule) end)   -- confirm auto-accepts in tests
+check(catRule.name == "Cat (edited)" and rp.draft.id == bearRule.id, "switching rules discards unsaved edits")
+rp:Open(nil)
+check(rp.draft.id == nil and rp.dirty, "New opens an unsaved draft")
+rp:Save()
+check(alerts[#alerts][2]:find("Choose the set"), "Save without a set asks for one")
+rp.draft.setID = CAT; rp.draft.name = "From UI"
+table.insert(rp.draft.conditions, { key = "mounted", negate = true })
+rp:Save()
+check(ns.Rules:All()[#ns.Rules:All()].name == "From UI" and not rp.dirty, "Save from the tab adds the rule")
+ns.Rules:Delete(rp.draft.id)
+
+---------------------------------------------------------------------------
+-- 5d. Armory Bar
+---------------------------------------------------------------------------
+local AB = ns.ArmoryBar
+local function same(a, b) return table.concat(a, ",") == table.concat(b, ",") end
+W.worn = { [13] = 3001, [14] = 3002, [16] = 4001, [17] = 4002 }
+W.fits = { [3001] = { [13] = true, [14] = true }, [3002] = { [13] = true, [14] = true },
+           [3003] = { [13] = true, [14] = true }, [4001] = { [16] = true }, [4002] = { [17] = true },
+           [4003] = { [16] = true } }
+W.equipLoc[4003] = "INVTYPE_2HWEAPON"
+bag(0).items[8] = 3003; bag(0).items[9] = 4003
+
+check(TrepArmoryBar ~= nil and TrepArmoryBarSets ~= nil, "bar and its set button exist at login")
+check(same(AB:VisibleSlots(), { 13, 14, 16, 17 }), "default: trinkets + main hand + off hand")
+local secure
+for _, e in ipairs(frameLog) do if e.frame == TrepArmoryBarSlot13 then secure = e.template end end
+check(secure == "SecureActionButtonTemplate" and TrepArmoryBarSlot13._attr.item == "13",
+    "trinket button is a secure '/use 13' button")
+
+local cands = AB:GetCandidates(13)
+check(#cands == 2, "trinket 1 candidates: the bag trinket and the one in slot 14")
+local fromBag
+for _, cnd in ipairs(cands) do if cnd.bag then fromBag = cnd end end
+AB:Equip(fromBag, 13)
+check(W.worn[13] == 3003 and bag(0).items[8] == 3001, "equipping from the flyout swaps the trinket in")
+
+W.combat = true
+AB:Equip(AB:GetCandidates(13)[1], 13)
+check(W.worn[13] == 3003 and ns:IsQueued("slot13"), "trinket swap in combat waits for combat to end")
+local mh = AB:GetCandidates(16)[1]
+AB:Equip(mh, 16)
+check(W.worn[16] == 4003, "weapon swap happens in combat")
+W.combat = false
+fire("PLAYER_REGEN_ENABLED")
+check(W.worn[13] ~= 3003, "queued trinket swap ran after combat")
+
+check(AB:MainHandIsTwoHanded() and same(AB:VisibleSlots(), { 13, 14, 16 }), "two-hander hides the off-hand button")
+ns.db.options.armoryBar.alwaysOffhand = true
+check(same(AB:VisibleSlots(), { 13, 14, 16, 17 }), "'always show off-hand' brings it back")
+ns.db.options.armoryBar.alwaysOffhand = false
+
+ns.db.options.armoryBar.slots[13] = false
+ns.db.options.armoryBar.slots[1] = true
+check(same(AB:VisibleSlots(), { 14, 16, 1 }), "slots can be removed and added")
+W.combat = true
+ns:Fire("ARMORYBAR_CHANGED")
+check(ns:IsQueued("armorybar"), "bar layout waits for combat to end (secure buttons)")
+W.combat = false
+fire("PLAYER_REGEN_ENABLED")
+check(TrepArmoryBarSlot1 ~= nil and TrepArmoryBarSlot1:IsShown() and not TrepArmoryBarSlot13:IsShown(),
+    "added slot gets a button; removed slot's button hides")
+
+ns.db.options.armoryBar.scale = 1.5; ns.db.options.armoryBar.locked = true
+ns:Fire("ARMORYBAR_CHANGED")
+check(TrepArmoryBar._scale == 1.5 and not TrepArmoryBar._movable, "scale applies; locked bar can't be moved")
+ns.db.options.armoryBar.locked = false
+ns:Fire("ARMORYBAR_CHANGED")
+check(TrepArmoryBar._movable, "unlocked bar can be dragged")
+SlashCmdList.TREPARMORY("bar lock")
+check(ns.db.options.armoryBar.locked, "/ta bar lock")
+SlashCmdList.TREPARMORY("bar")
+check(not TrepArmoryBar:IsShown(), "/ta bar hides it")
+SlashCmdList.TREPARMORY("bar")
+check(TrepArmoryBar:IsShown(), "/ta bar shows it again")
+
+-- bank panel equip
+local bankRow = TrepArmoryBankPanel.rows and TrepArmoryBankPanel.rows[1]
+check(bankRow and bankRow.equip ~= nil, "bank panel rows have an Equip button")
+
+---------------------------------------------------------------------------
 -- 6. Slash commands and UI smoke test
 ---------------------------------------------------------------------------
 SlashCmdList.TREPARMORY("savebars Slash Test")
@@ -607,17 +765,19 @@ runMover()
 SlashCmdList.TREPARMORY("status")
 SlashCmdList.TREPARMORY("bogus")
 SlashCmdList.TREPARMORY("")          -- builds + shows the window
-for i = 1, 4 do ns.UI:ShowPanel(i) end
+for i = 1, 5 do ns.UI:ShowPanel(i) end
+local plainTabs = 0
+for _, e in ipairs(frameLog) do
+    if e.kind == "Button" and e.template == nil and skinnedWith("Tab", e.frame) then plainTabs = plainTabs + 1 end
+end
+check(plainTabs == 5, "with the EllesmereUI theme, tabs are plain buttons (no repainting template)")
 ns:Fire("RULES_CHANGED"); ns:Fire("BARS_CHANGED"); ns:Fire("BANK_STATE_CHANGED")
 check(TrepArmoryFrame ~= nil, "window built and all four tabs refresh")
 
 -- EllesmereUI theme (requested in saved options before load)
-local function skinnedWith(kind, widget)
-    for _, call in ipairs(skinCalls) do if call[1] == kind and call[2] == widget then return true end end
-end
 check(skinnedWith("Shell", TrepArmoryFrame), "main window gets EllesmereUI's Shell")
 check(skinnedWith("Shell", TrepArmoryBankPanel), "bank panel gets EllesmereUI's Shell")
-check(skinCount("Button") > 10 and skinCount("Dropdown") > 5 and skinCount("Tab") == 4,
+check(skinCount("Button") > 10 and skinCount("Dropdown") > 5 and skinCount("Tab") == 5,
     "buttons, dropdowns and tabs skinned")
 check(skinCount("SetTabSelection") > 0, "tab selection driven through SetTabSelection")
 local beforeCount = #skinCalls

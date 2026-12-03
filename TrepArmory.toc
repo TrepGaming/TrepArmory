@@ -18,5 +18,6 @@ Bars.lua
 Bank.lua
 Conditions.lua
 Rules.lua
+ArmoryBar.lua
 UI.lua
 BankPanel.lua

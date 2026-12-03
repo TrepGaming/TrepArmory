@@ -35,6 +35,48 @@ function Rules:Create()
     return rule
 end
 
+-- Editing works on a copy ("draft"); nothing changes until Save.
+local function copyConditions(list)
+    local out = {}
+    for _, c in ipairs(list or {}) do
+        table.insert(out, { key = c.key, negate = c.negate and true or false, arg = c.arg, argName = c.argName })
+    end
+    return out
+end
+
+function Rules:Copy(rule)
+    return { id = rule.id, name = rule.name, enabled = rule.enabled, setID = rule.setID, setName = rule.setName,
+             conditions = copyConditions(rule.conditions) }
+end
+
+function Rules:NewDraft()
+    return { id = nil, name = "New rule", enabled = true, conditions = {} }
+end
+
+-- Writes a draft back (or adds it, if new). Unfinished condition rows are dropped.
+function Rules:Save(draft)
+    local conditions = {}
+    for _, c in ipairs(copyConditions(draft.conditions)) do
+        if c.key and ns.Conditions:Get(c.key) then table.insert(conditions, c) end
+    end
+    local rule = draft.id and self:Get(draft.id)
+    if not rule then
+        rule = { id = ns.char.nextRuleID }
+        ns.char.nextRuleID = rule.id + 1
+        table.insert(ns.char.rules, rule)
+    end
+    rule.name = (draft.name and draft.name ~= "") and draft.name or ("Rule " .. rule.id)
+    rule.enabled = draft.enabled and true or false
+    rule.setID = draft.setID
+    rule.setName = draft.setID and ns.Sets:GetName(draft.setID) or draft.setName
+    rule.conditions = conditions
+    -- A rule that changed may no longer be the one in effect; let the engine re-decide.
+    if self.state.activeRuleID == rule.id then self.state.activeRuleID = nil; self.state.reapply = true end
+    ns:Fire("RULES_CHANGED")
+    self:RequestEvaluate()
+    return rule
+end
+
 function Rules:Delete(id)
     local _, index = self:Get(id)
     if index then
@@ -122,8 +164,10 @@ function Rules:Evaluate()
 
     if matchID == state.activeRuleID then return end  -- nothing changed
 
+    local reapply = state.reapply   -- a just-saved active rule: keep the original return set
+    state.reapply = nil
     if match then
-        if not state.activeRuleID then
+        if not state.activeRuleID and not reapply then
             -- First rule taking over: remember what to go back to.
             state.returnSetID = ns.Sets:GetEquippedID()
             state.returnSetName = ns.Sets:GetName(state.returnSetID)
@@ -131,13 +175,15 @@ function Rules:Evaluate()
         state.activeRuleID = matchID
         local setID = ns.Sets:Resolve(match.setID, match.setName)
         ns.Sets:Equip(setID, match.name)
-    else
+    elseif state.activeRuleID or reapply then
         state.activeRuleID = nil
         local back = ns.Sets:Resolve(state.returnSetID, state.returnSetName)
         state.returnSetID, state.returnSetName = nil, nil
         if back and ns.db.options.restorePrevious then
             ns.Sets:Equip(back, "rule ended")
         end
+    else
+        return
     end
     ns:Fire("RULE_STATE_CHANGED")
 end
