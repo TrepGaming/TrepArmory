@@ -1,6 +1,8 @@
 -- TrepArmory: Bars
--- Snapshot and restore action bar contents. Placing actions is a protected
--- operation in combat, so loads that happen in combat wait for it to end.
+-- Named action bar layouts you save and load yourself. A layout is independent
+-- of gear; each one can optionally be set to load when a chosen Equipment
+-- Manager set is equipped (off by default). Placing actions is blocked in
+-- combat, so loads during a fight wait for it to end.
 
 local _, ns = ...
 local Bars = {}
@@ -199,3 +201,137 @@ function Bars:Load(layout, label)
         ns:Announce("Will load bars for |cffffd100%s|r when combat ends.", label or "?")
     end
 end
+
+---------------------------------------------------------------------------
+-- Saved layouts
+---------------------------------------------------------------------------
+function Bars:All() return ns.char.barLayouts end
+
+function Bars:Get(id)
+    for i, layout in ipairs(ns.char.barLayouts) do
+        if layout.id == id then return layout, i end
+    end
+end
+
+function Bars:FindByName(name)
+    if not name then return nil end
+    local lower = name:lower()
+    for _, layout in ipairs(ns.char.barLayouts) do
+        if layout.name:lower() == lower then return layout end
+    end
+end
+
+local function copyInto(dest, snap)
+    dest.slots, dest.savedAt, dest.class, dest.specGroup = snap.slots, snap.savedAt, snap.class, snap.specGroup
+end
+
+-- Saves current bars under a name; overwrites a layout that already has that name.
+function Bars:Save(name)
+    name = name and name:gsub("^%s+", ""):gsub("%s+$", "") or ""
+    if name == "" then
+        ns:Print("Give the bar layout a name.")
+        return
+    end
+    local layout = self:FindByName(name)
+    if not layout then
+        layout = { id = ns.char.nextLayoutID, name = name, autoLoad = false }
+        ns.char.nextLayoutID = layout.id + 1
+        table.insert(ns.char.barLayouts, layout)
+    end
+    copyInto(layout, self:Snapshot())
+    ns:Print("Saved %d action slots as '%s'.", self:CountFilled(layout), layout.name)
+    ns:Fire("BARS_CHANGED")
+    return layout
+end
+
+function Bars:Update(id)
+    local layout = self:Get(id)
+    if not layout then return end
+    copyInto(layout, self:Snapshot())
+    ns:Print("Updated '%s' (%d action slots).", layout.name, self:CountFilled(layout))
+    ns:Fire("BARS_CHANGED")
+end
+
+function Bars:Rename(id, name)
+    local layout = self:Get(id)
+    if not layout or not name or name == "" or name == layout.name then return end
+    local other = self:FindByName(name)
+    if other and other.id ~= id then
+        ns:Print("A bar layout named '%s' already exists.", name)
+        return
+    end
+    layout.name = name
+    ns:Fire("BARS_CHANGED")
+end
+
+function Bars:Delete(id)
+    local layout, index = self:Get(id)
+    if index then
+        table.remove(ns.char.barLayouts, index)
+        ns:Print("Deleted bar layout '%s'.", layout.name)
+        ns:Fire("BARS_CHANGED")
+    end
+end
+
+function Bars:LoadLayout(id)
+    local layout = self:Get(id)
+    if layout then self:Load(layout, layout.name) end
+end
+
+---------------------------------------------------------------------------
+-- Optional automation: load a layout when a chosen set is equipped.
+---------------------------------------------------------------------------
+function Bars:SetAutoSet(id, setID)
+    local layout = self:Get(id)
+    if not layout then return end
+    layout.setID = setID
+    layout.setName = ns.Sets:GetName(setID)
+    if not setID then layout.autoLoad = false end
+    ns:Fire("BARS_CHANGED")
+end
+
+function Bars:SetAutoLoad(id, enabled)
+    local layout = self:Get(id)
+    if not layout then return end
+    layout.autoLoad = enabled and true or false
+    ns:Fire("BARS_CHANGED")
+end
+
+function Bars:GetAutoSetID(layout)
+    if not (layout.setID or layout.setName) then return nil end
+    return ns.Sets:Resolve(layout.setID, layout.setName)
+end
+
+function Bars:ReconcileSets(live)
+    for _, layout in ipairs(ns.char.barLayouts) do
+        ns.Sets:RefreshRef(layout, "setID", "setName", live)
+    end
+end
+
+ns:RegisterCallback("SET_EQUIPPED", function(setID)
+    for _, layout in ipairs(ns.char.barLayouts) do
+        if layout.autoLoad and Bars:GetAutoSetID(layout) == setID then
+            Bars:Load(layout, layout.name)
+            return  -- first matching layout only
+        end
+    end
+end)
+
+-- v0.1 stored bars directly on sets and loaded them automatically. Turn those
+-- into named layouts with automation switched off.
+ns:RegisterCallback("DB_READY", function()
+    local links = ns.char.links
+    if not links then return end
+    for setID, link in pairs(links) do
+        if link.bars and link.bars.slots then
+            local layout = {
+                id = ns.char.nextLayoutID, name = link.name or ("Set " .. tostring(setID)),
+                setID = setID, setName = link.name, autoLoad = false,
+            }
+            ns.char.nextLayoutID = layout.id + 1
+            copyInto(layout, link.bars)
+            table.insert(ns.char.barLayouts, layout)
+        end
+    end
+    ns.char.links = nil
+end)

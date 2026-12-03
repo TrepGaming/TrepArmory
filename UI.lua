@@ -1,12 +1,13 @@
 -- TrepArmory: UI
--- One window with three panels (Sets & Bars, Rules, Options), plus two small
--- buttons added under Blizzard's Equipment Manager on the character pane.
+-- One window with four tabs: Sets (equip + bank moves), Rules (automation),
+-- Action Bars (saved layouts), Options. Plus To Bank / From Bank buttons under
+-- Blizzard's Equipment Manager on the character pane while the bank is open.
 
 local _, ns = ...
 local UI = {}
 ns.UI = UI
 
-local WIDTH, HEIGHT = 660, 500
+local WIDTH, HEIGHT = 680, 520
 local ROW_HEIGHT = 46
 
 local frame, tabs = nil, {}
@@ -20,6 +21,16 @@ local function Button(parent, text, width, onClick)
     b:SetText(text)
     b:SetScript("OnClick", onClick)
     return b
+end
+
+local function Tooltip(widget, title, body)
+    widget:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(title)
+        if body then GameTooltip:AddLine(body, 1, 1, 1, true) end
+        GameTooltip:Show()
+    end)
+    widget:SetScript("OnLeave", GameTooltip_Hide)
 end
 
 local function Check(parent, label, onClick)
@@ -42,14 +53,18 @@ local function EditBox(parent, width, onCommit)
     local e = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
     e:SetSize(width, 20)
     e:SetAutoFocus(false)
-    local function commit(self)
-        self:ClearFocus()
-        onCommit(self:GetText())
-    end
-    e:SetScript("OnEnterPressed", commit)
-    e:SetScript("OnEditFocusLost", function(self) onCommit(self:GetText()) end)
+    e:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    e:SetScript("OnEditFocusLost", function(self) if onCommit then onCommit(self:GetText()) end end)
     e:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
     return e
+end
+
+local function Dropdown(parent, width, defaultText, generator)
+    local d = CreateFrame("DropdownButton", nil, parent, "WowStyle1DropdownTemplate")
+    d:SetWidth(width)
+    d:SetDefaultText(defaultText)
+    d:SetupMenu(generator)
+    return d
 end
 
 local function ScrollArea(parent, width, height)
@@ -62,22 +77,40 @@ local function ScrollArea(parent, width, height)
     return sf
 end
 
+local function RowBackground(row)
+    local bg = row:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    bg:SetColorTexture(1, 1, 1, 0.04)
+    return bg
+end
+
+local function Confirm(text, callback)
+    StaticPopup_ShowGenericConfirmation(text, callback)
+end
+
 local function formatDate(t)
     return t and date("%b %d %H:%M", t) or "?"
 end
 
 ---------------------------------------------------------------------------
--- Sets & Bars panel
+-- Sets panel: equip, and move items to/from the bank
 ---------------------------------------------------------------------------
 local setsPanel = {}
+
+local function depositWithConfirm(setID)
+    local counts = ns.Bank:Summarize(setID)
+    if counts.worn > 0 then
+        Confirm(("Move %s to the bank?\n%d of its items are on your character and will be taken off.")
+            :format(ns.Sets:GetName(setID) or "?", counts.worn), function() ns.Bank:Deposit(setID) end)
+    else
+        ns.Bank:Deposit(setID)
+    end
+end
 
 local function buildSetRow(parent)
     local row = CreateFrame("Frame", nil, parent)
     row:SetSize(WIDTH - 60, ROW_HEIGHT)
-
-    row.bg = row:CreateTexture(nil, "BACKGROUND")
-    row.bg:SetAllPoints()
-    row.bg:SetColorTexture(1, 1, 1, 0.04)
+    RowBackground(row)
 
     row.icon = row:CreateTexture(nil, "ARTWORK")
     row.icon:SetSize(36, 36)
@@ -89,20 +122,15 @@ local function buildSetRow(parent)
     row.status = Label(row, "", "GameFontHighlightSmall")
     row.status:SetPoint("BOTTOMLEFT", row.icon, "BOTTOMRIGHT", 8, 2)
 
-    row.clear = Button(row, "Clear", 50, function() ns.Sets:ClearBars(row.setID) end)
-    row.clear:SetPoint("TOPRIGHT", -4, -2)
-    row.load = Button(row, "Load", 50, function() ns.Sets:LoadBars(row.setID) end)
-    row.load:SetPoint("RIGHT", row.clear, "LEFT", -2, 0)
-    row.save = Button(row, "Save Bars", 76, function() ns.Sets:SaveBars(row.setID) end)
-    row.save:SetPoint("RIGHT", row.load, "LEFT", -2, 0)
-    row.equip = Button(row, "Equip", 56, function() ns.Sets:Equip(row.setID, "manual") end)
-    row.equip:SetPoint("RIGHT", row.save, "LEFT", -8, 0)
-
-    row.auto = Check(row, "Load bars when equipped", function(checked)
-        ns.Sets:SetLoadBars(row.setID, checked)
-    end)
-    row.auto:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -150, -2)
-
+    row.fromBank = Button(row, "From Bank", 84, function() ns.Bank:Withdraw(row.setID) end)
+    row.fromBank:SetPoint("RIGHT", -6, 0)
+    Tooltip(row.fromBank, "From Bank", "Move this set's items from your bank into your bags. The bank must be open.")
+    row.toBank = Button(row, "To Bank", 76, function() depositWithConfirm(row.setID) end)
+    row.toBank:SetPoint("RIGHT", row.fromBank, "LEFT", -2, 0)
+    Tooltip(row.toBank, "To Bank",
+        "Move this set's items into your bank: what's in your bags, and what you're wearing. The bank must be open.")
+    row.equip = Button(row, "Equip", 60, function() ns.Sets:Equip(row.setID, "manual") end)
+    row.equip:SetPoint("RIGHT", row.toBank, "LEFT", -10, 0)
     return row
 end
 
@@ -111,24 +139,27 @@ function setsPanel:Build(parent)
     p:SetAllPoints()
     self.frame = p
 
-    local intro = Label(p, "Action bars saved here follow the set: equip it from the character pane, "
-        .. "/equipset, a bar button or a rule, and its bars load too.", "GameFontHighlightSmall")
-    intro:SetPoint("TOPLEFT", 12, -8)
-    intro:SetWidth(WIDTH - 40)
+    self.intro = Label(p, "", "GameFontHighlightSmall")
+    self.intro:SetPoint("TOPLEFT", 12, -8)
+    self.intro:SetWidth(WIDTH - 40)
 
     self.scroll = ScrollArea(p, WIDTH - 50, HEIGHT - 110)
-    self.scroll:SetPoint("TOPLEFT", 10, -36)
+    self.scroll:SetPoint("TOPLEFT", 10, -30)
 
     self.empty = Label(p, "No Equipment Manager sets yet.\n\nOpen your character pane (C), choose the "
         .. "Equipment Manager tab, and create a set. It will show up here.", "GameFontDisable")
     self.empty:SetPoint("CENTER")
     self.empty:SetJustifyH("CENTER")
-
     self.rows = {}
 end
 
 function setsPanel:Refresh()
     if not self.frame then return end
+    local bankOpen = ns.Bank.isOpen and not ns.Bank:IsBusy()
+    self.intro:SetText(ns.Bank.isOpen
+        and "|cff40ff40Bank open|r: To Bank and From Bank move a set's items."
+        or "Open your bank to move a set's items with To Bank and From Bank.")
+
     local sets = ns.Sets:GetAll()
     local content = self.scroll.content
     for i, set in ipairs(sets) do
@@ -140,26 +171,15 @@ function setsPanel:Refresh()
         end
         row.setID = set.id
         row.icon:SetTexture(set.icon)
-        local suffix = set.isEquipped and "  |cff40ff40(equipped)|r" or ""
-        if set.numLost and set.numLost > 0 then
-            suffix = suffix .. ("  |cffff4040%d missing|r"):format(set.numLost)
-        end
-        row.name:SetText(set.name .. suffix)
+        row.name:SetText(set.name .. (set.isEquipped and "  |cff40ff40(equipped)|r" or ""))
 
-        local link = ns.char.links[set.id]
-        if link and link.bars then
-            row.status:SetText(("Bars: %d slots, saved %s"):format(
-                ns.Bars:CountFilled(link.bars), formatDate(link.bars.savedAt)))
-            row.load:Enable()
-            row.clear:Enable()
-            row.auto:Enable()
-        else
-            row.status:SetText("|cff888888No bars saved|r")
-            row.load:Disable()
-            row.clear:Disable()
-            row.auto:Disable()
-        end
-        row.auto:SetChecked(not link or link.loadBars ~= false)
+        local c = ns.Bank:Summarize(set.id)
+        local parts = { ("Worn %d"):format(c.worn), ("Bags %d"):format(c.bags), ("Bank %d"):format(c.bank) }
+        if c.missing > 0 then table.insert(parts, ("|cffff4040Missing %d|r"):format(c.missing)) end
+        row.status:SetText(table.concat(parts, "  ·  "))
+
+        row.toBank:SetEnabled(bankOpen and (c.worn + c.bags) > 0)
+        row.fromBank:SetEnabled(bankOpen and c.bank > 0)
         row:Show()
     end
     for i = #sets + 1, #self.rows do self.rows[i]:Hide() end
@@ -171,26 +191,52 @@ end
 -- Rules panel
 ---------------------------------------------------------------------------
 local rulesPanel = { selectedID = nil }
-
-local function setDropdownSetup(dropdown)
-    dropdown:SetupMenu(function(_, root)
-        local sets = ns.Sets:GetAll()
-        if #sets == 0 then
-            root:CreateTitle("No Equipment Manager sets")
-        end
-        for _, set in ipairs(sets) do
-            root:CreateRadio(set.name,
-                function(id) return rulesPanel:Selected() and rulesPanel:Selected().setID == id end,
-                function(id) local r = rulesPanel:Selected(); if r then ns.Rules:SetSet(r, id) end end,
-                set.id)
-        end
-    end)
-end
-
 local STATE_CHOICES = { { "any", "—" }, { "yes", "Yes" }, { "no", "No" } }
 
 function rulesPanel:Selected()
     return self.selectedID and ns.Rules:Get(self.selectedID)
+end
+
+function rulesPanel:ConditionState(key)
+    local r = self:Selected()
+    local cond = r and ns.Rules:GetCondition(r, key)
+    if not cond then return "any" end
+    return cond.negate and "no" or "yes"
+end
+
+function rulesPanel:SetConditionState(key, value)
+    local r = self:Selected()
+    if not r then return end
+    if value == "any" then
+        ns.Rules:SetCondition(r, key, nil)
+    else
+        local old = ns.Rules:GetCondition(r, key)
+        ns.Rules:SetCondition(r, key, {
+            negate = (value == "no"), arg = old and old.arg or nil, argName = old and old.argName or nil,
+        })
+    end
+end
+
+-- Picking a choice (a form, Primary/Secondary) turns the condition on as Yes if it was off.
+function rulesPanel:SetConditionChoice(key, value, text)
+    local r = self:Selected()
+    if not r then return end
+    local old = ns.Rules:GetCondition(r, key)
+    ns.Rules:SetCondition(r, key, { negate = old and old.negate or false, arg = value, argName = text })
+end
+
+function rulesPanel:SetConditionText(key, text)
+    local r = self:Selected()
+    local cond = r and ns.Rules:GetCondition(r, key)
+    if cond and cond.arg ~= text then
+        cond.arg = text
+        if key == "lua" and text ~= "" then
+            local fn, err = ns.Conditions:Compile(text)
+            if not fn then ns:Print("Lua test doesn't compile: %s", tostring(err)) end
+        end
+        ns:Fire("RULES_CHANGED")
+        ns.Rules:RequestEvaluate()
+    end
 end
 
 function rulesPanel:Build(parent)
@@ -198,17 +244,14 @@ function rulesPanel:Build(parent)
     p:SetAllPoints()
     self.frame = p
 
-    -- Left: rule list
     local listLabel = Label(p, "Rules (first match wins)", "GameFontNormalSmall")
     listLabel:SetPoint("TOPLEFT", 12, -8)
-
     self.listScroll = ScrollArea(p, 180, HEIGHT - 150)
     self.listScroll:SetPoint("TOPLEFT", 10, -26)
     self.listButtons = {}
 
     local new = Button(p, "New", 60, function()
-        local rule = ns.Rules:Create()
-        self.selectedID = rule.id
+        self.selectedID = ns.Rules:Create().id
         self:Refresh()
     end)
     new:SetPoint("BOTTOMLEFT", 10, 34)
@@ -217,15 +260,17 @@ function rulesPanel:Build(parent)
     local down = Button(p, "Down", 50, function() if self.selectedID then ns.Rules:Move(self.selectedID, 1) end end)
     down:SetPoint("LEFT", up, "RIGHT", 2, 0)
     local del = Button(p, "Delete", 60, function()
-        if self.selectedID then
-            ns.Rules:Delete(self.selectedID)
-            self.selectedID = nil
-            self:Refresh()
+        local r = self:Selected()
+        if r then
+            Confirm(("Delete rule '%s'?"):format(r.name), function()
+                ns.Rules:Delete(r.id)
+                self.selectedID = nil
+                self:Refresh()
+            end)
         end
     end)
     del:SetPoint("TOPLEFT", new, "BOTTOMLEFT", 0, -2)
 
-    -- Right: editor
     local ed = CreateFrame("Frame", nil, p)
     ed:SetPoint("TOPLEFT", 220, -8)
     ed:SetPoint("BOTTOMRIGHT", -12, 8)
@@ -254,23 +299,29 @@ function rulesPanel:Build(parent)
 
     local setLabel = Label(ed, "Equip set", "GameFontNormalSmall")
     setLabel:SetPoint("TOPLEFT", nameLabel, "BOTTOMLEFT", 0, -18)
-    self.setDropdown = CreateFrame("DropdownButton", nil, ed, "WowStyle1DropdownTemplate")
-    self.setDropdown:SetWidth(200)
-    self.setDropdown:SetDefaultText("Choose a set")
+    self.setDropdown = Dropdown(ed, 200, "Choose a set", function(_, root)
+        local sets = ns.Sets:GetAll()
+        if #sets == 0 then root:CreateTitle("No Equipment Manager sets") end
+        for _, set in ipairs(sets) do
+            root:CreateRadio(set.name,
+                function(id) local r = self:Selected(); return r and r.setID == id end,
+                function(id) local r = self:Selected(); if r then ns.Rules:SetSet(r, id) end end,
+                set.id)
+        end
+    end)
     self.setDropdown:SetPoint("LEFT", setLabel, "RIGHT", 10, 0)
-    setDropdownSetup(self.setDropdown)
 
     self.matchText = Label(ed, "", "GameFontHighlightSmall")
     self.matchText:SetPoint("LEFT", self.setDropdown, "RIGHT", 10, 0)
 
-    local condLabel = Label(ed, "Conditions — all set to Yes/No must hold", "GameFontNormalSmall")
+    local condLabel = Label(ed, "Conditions: every one set to Yes or No must hold", "GameFontNormalSmall")
     condLabel:SetPoint("TOPLEFT", setLabel, "BOTTOMLEFT", 0, -20)
 
     self.condRows = {}
     local y = -4
     for _, def in ipairs(ns.Conditions:All()) do
         local row = CreateFrame("Frame", nil, ed)
-        row:SetSize(420, 24)
+        row:SetSize(430, 24)
         row:SetPoint("TOPLEFT", condLabel, "BOTTOMLEFT", 0, y)
         y = y - 25
         row.def = def
@@ -279,10 +330,7 @@ function rulesPanel:Build(parent)
         row.label:SetPoint("LEFT", 0, 0)
         row.label:SetWidth(130)
 
-        row.state = CreateFrame("DropdownButton", nil, row, "WowStyle1DropdownTemplate")
-        row.state:SetWidth(70)
-        row.state:SetPoint("LEFT", 132, 0)
-        row.state:SetupMenu(function(_, root)
+        row.state = Dropdown(row, 70, "—", function(_, root)
             for _, choice in ipairs(STATE_CHOICES) do
                 root:CreateRadio(choice[2],
                     function(value) return self:ConditionState(def.key) == value end,
@@ -290,31 +338,31 @@ function rulesPanel:Build(parent)
                     choice[1])
             end
         end)
+        row.state:SetPoint("LEFT", 132, 0)
 
-        if def.argType then
-            row.arg = EditBox(row, def.argType == "lua" and 200 or 140, function(text)
-                local r = self:Selected()
-                local cond = r and ns.Rules:GetCondition(r, def.key)
-                if cond and cond.arg ~= text then
-                    cond.arg = text
-                    if def.argType == "lua" and text ~= "" then
-                        local fn, err = ns.Conditions:Compile(text)
-                        if not fn then ns:Print("Lua test doesn't compile: %s", tostring(err)) end
-                    end
-                    ns:Fire("RULES_CHANGED")
-                    ns.Rules:RequestEvaluate()
+        if def.argType == "choice" then
+            row.choice = Dropdown(row, 170, "Choose…", function(_, root)
+                local choices = def.choices()
+                if #choices == 0 then root:CreateTitle("None available") end
+                for _, c in ipairs(choices) do
+                    root:CreateRadio(c.text,
+                        function(value)
+                            local r = self:Selected()
+                            local cond = r and ns.Rules:GetCondition(r, def.key)
+                            return cond ~= nil and tonumber(cond.arg) == value
+                        end,
+                        function(value) self:SetConditionChoice(def.key, value, c.text) end,
+                        c.value)
                 end
             end)
-            row.arg:SetPoint("LEFT", row.state, "RIGHT", 10, 0)
-            if def.argHint then
-                row.arg:SetScript("OnEnter", function(box)
-                    GameTooltip:SetOwner(box, "ANCHOR_RIGHT")
-                    GameTooltip:SetText(def.label)
-                    GameTooltip:AddLine(def.argHint, 1, 1, 1, true)
-                    GameTooltip:Show()
-                end)
-                row.arg:SetScript("OnLeave", GameTooltip_Hide)
-            end
+            row.choice:SetPoint("LEFT", row.state, "RIGHT", 8, 0)
+            if def.argHint then Tooltip(row.choice, def.label, def.argHint) end
+        elseif def.argType then
+            row.arg = EditBox(row, def.argType == "lua" and 210 or 170, function(text)
+                self:SetConditionText(def.key, text)
+            end)
+            row.arg:SetPoint("LEFT", row.state, "RIGHT", 12, 0)
+            if def.argHint then Tooltip(row.arg, def.label, def.argHint) end
         end
         table.insert(self.condRows, row)
     end
@@ -323,29 +371,10 @@ function rulesPanel:Build(parent)
     self.none:SetPoint("CENTER", ed, "CENTER")
 end
 
-function rulesPanel:ConditionState(key)
-    local r = self:Selected()
-    local cond = r and ns.Rules:GetCondition(r, key)
-    if not cond then return "any" end
-    return cond.negate and "no" or "yes"
-end
-
-function rulesPanel:SetConditionState(key, value)
-    local r = self:Selected()
-    if not r then return end
-    if value == "any" then
-        ns.Rules:SetCondition(r, key, nil)
-    else
-        local old = ns.Rules:GetCondition(r, key)
-        ns.Rules:SetCondition(r, key, { negate = (value == "no"), arg = old and old.arg or nil })
-    end
-end
-
 function rulesPanel:Refresh()
     if not self.frame then return end
     local rules = ns.Rules:All()
 
-    -- list
     local content = self.listScroll.content
     for i, rule in ipairs(rules) do
         local b = self.listButtons[i]
@@ -376,7 +405,6 @@ function rulesPanel:Refresh()
     for i = #rules + 1, #self.listButtons do self.listButtons[i]:Hide() end
     content:SetHeight(math.max(1, #rules * 21))
 
-    -- editor
     local r = self:Selected()
     self.editor:SetShown(r ~= nil)
     self.none:SetShown(r == nil)
@@ -389,6 +417,11 @@ function rulesPanel:Refresh()
     for _, row in ipairs(self.condRows) do
         row.state:GenerateMenu()
         local cond = ns.Rules:GetCondition(r, row.def.key)
+        if row.choice then
+            -- A saved form you don't currently know isn't in the menu; still show its name.
+            row.choice:SetDefaultText(cond and cond.argName or "Choose…")
+            row.choice:GenerateMenu()
+        end
         if row.arg then
             if not row.arg:HasFocus() then row.arg:SetText(cond and cond.arg or "") end
             if cond then row.arg:Enable() else row.arg:Disable() end
@@ -407,11 +440,115 @@ function rulesPanel:RefreshMatch()
     elseif #r.conditions == 0 then
         text = "|cff888888no conditions|r"
     elseif ns.Rules:Matches(r) then
-        text = "|cff40ff40conditions true now|r"
+        text = "|cff40ff40true right now|r"
     else
-        text = "|cff888888conditions false now|r"
+        text = "|cff888888false right now|r"
     end
     self.matchText:SetText(text)
+end
+
+---------------------------------------------------------------------------
+-- Action Bars panel: saved layouts, each with optional auto-load
+---------------------------------------------------------------------------
+local barsPanel = {}
+
+local function buildLayoutRow(parent)
+    local row = CreateFrame("Frame", nil, parent)
+    row:SetSize(WIDTH - 60, ROW_HEIGHT + 8)
+    RowBackground(row)
+
+    row.name = EditBox(row, 170, function(text) ns.Bars:Rename(row.layoutID, text) end)
+    row.name:SetPoint("TOPLEFT", 10, -4)
+    Tooltip(row.name, "Layout name", "Click to rename.")
+
+    row.status = Label(row, "", "GameFontHighlightSmall")
+    row.status:SetPoint("LEFT", row.name, "RIGHT", 10, 0)
+
+    row.delete = Button(row, "Delete", 60, function()
+        local layout = ns.Bars:Get(row.layoutID)
+        if layout then
+            Confirm(("Delete bar layout '%s'?"):format(layout.name), function() ns.Bars:Delete(row.layoutID) end)
+        end
+    end)
+    row.delete:SetPoint("TOPRIGHT", -6, -3)
+    row.update = Button(row, "Update", 64, function() ns.Bars:Update(row.layoutID) end)
+    row.update:SetPoint("RIGHT", row.delete, "LEFT", -2, 0)
+    Tooltip(row.update, "Update", "Overwrite this layout with your current action bars.")
+    row.load = Button(row, "Load", 56, function() ns.Bars:LoadLayout(row.layoutID) end)
+    row.load:SetPoint("RIGHT", row.update, "LEFT", -2, 0)
+
+    row.auto = Check(row, "Load automatically when this set is equipped:", function(checked)
+        ns.Bars:SetAutoLoad(row.layoutID, checked)
+    end)
+    row.auto:SetPoint("BOTTOMLEFT", 4, 2)
+    row.autoSet = Dropdown(row, 170, "Choose a set", function(_, root)
+        root:CreateRadio("None",
+            function() local l = ns.Bars:Get(row.layoutID); return l ~= nil and not l.setID end,
+            function() ns.Bars:SetAutoSet(row.layoutID, nil) end)
+        for _, set in ipairs(ns.Sets:GetAll()) do
+            root:CreateRadio(set.name,
+                function(id) local l = ns.Bars:Get(row.layoutID); return l ~= nil and ns.Bars:GetAutoSetID(l) == id end,
+                function(id) ns.Bars:SetAutoSet(row.layoutID, id) end,
+                set.id)
+        end
+    end)
+    row.autoSet:SetPoint("LEFT", row.auto.Text, "RIGHT", 8, 0)
+    return row
+end
+
+function barsPanel:Build(parent)
+    local p = CreateFrame("Frame", nil, parent)
+    p:SetAllPoints()
+    self.frame = p
+
+    local label = Label(p, "Save current bars as", "GameFontNormalSmall")
+    label:SetPoint("TOPLEFT", 12, -12)
+    self.newName = EditBox(p, 180)
+    self.newName:SetPoint("LEFT", label, "RIGHT", 12, 0)
+    local save = Button(p, "Save", 70, function()
+        if ns.Bars:Save(self.newName:GetText()) then
+            self.newName:SetText("")
+            self.newName:ClearFocus()
+        end
+    end)
+    save:SetPoint("LEFT", self.newName, "RIGHT", 8, 0)
+    self.newName:SetScript("OnEnterPressed", function() save:Click() end)
+
+    local hint = Label(p, "Layouts only load when you click Load, unless you turn on automatic "
+        .. "loading for a set.", "GameFontDisableSmall")
+    hint:SetPoint("TOPLEFT", label, "BOTTOMLEFT", 0, -10)
+
+    self.scroll = ScrollArea(p, WIDTH - 50, HEIGHT - 140)
+    self.scroll:SetPoint("TOPLEFT", 10, -58)
+    self.empty = Label(p, "No saved bar layouts yet.", "GameFontDisable")
+    self.empty:SetPoint("CENTER")
+    self.rows = {}
+end
+
+function barsPanel:Refresh()
+    if not self.frame then return end
+    local layouts = ns.Bars:All()
+    local content = self.scroll.content
+    local h = ROW_HEIGHT + 12
+    for i, layout in ipairs(layouts) do
+        local row = self.rows[i]
+        if not row then
+            row = buildLayoutRow(content)
+            row:SetPoint("TOPLEFT", 0, -(i - 1) * h)
+            self.rows[i] = row
+        end
+        row.layoutID = layout.id
+        if not row.name:HasFocus() then row.name:SetText(layout.name) end
+        row.status:SetText(("%d slots, saved %s"):format(ns.Bars:CountFilled(layout), formatDate(layout.savedAt)))
+        local hasSet = ns.Bars:GetAutoSetID(layout) ~= nil
+        row.auto:SetChecked(layout.autoLoad and hasSet)
+        if hasSet then row.auto:Enable() else row.auto:Disable() end
+        row.autoSet:GenerateMenu()
+        row:Show()
+    end
+    for i = #layouts + 1, #self.rows do self.rows[i]:Hide() end
+    content:SetHeight(math.max(1, #layouts * h))
+    self.empty:SetShown(#layouts == 0)
 end
 
 ---------------------------------------------------------------------------
@@ -424,12 +561,10 @@ local OPTIONS = {
       "Equip sets automatically when a rule's conditions become true." },
     { "restorePrevious", "Go back to the previous set when no rule matches",
       "When the last matching rule stops matching, re-equip the set you wore before rules took over." },
-    { "snapshotOnSave", "Saving a set in the Equipment Manager also saves my bars to it",
-      "Clicking Save (or creating a set) on the character pane captures your current action bars too." },
-    { "clearEmptySlots", "Loading bars empties slots that were empty when saved",
+    { "clearEmptySlots", "Loading a bar layout empties slots that were empty when it was saved",
       "Turn off to only add actions, never remove them." },
-    { "useHighestRank", "Use the highest rank I know of saved spells",
-      "If you've trained a higher rank since saving, place that rank." },
+    { "useHighestRank", "Place the highest rank I know of saved spells",
+      "If you've trained a higher rank since saving a layout, place that rank." },
     { "announce", "Print a chat message when TrepArmory swaps gear or bars", nil },
 }
 
@@ -471,8 +606,9 @@ end
 -- Main window
 ---------------------------------------------------------------------------
 local PANELS = {
-    { "Sets & Bars", setsPanel },
+    { "Sets", setsPanel },
     { "Rules", rulesPanel },
+    { "Action Bars", barsPanel },
     { "Options", optionsPanel },
 }
 
@@ -519,7 +655,7 @@ function UI:Build()
 
     frame:SetScript("OnShow", function() UI:ShowPanel(UI.current or 1) end)
 
-    -- Keep the live "conditions true now" readout current while visible.
+    -- Keep the live "true right now" readout current while the Rules tab is visible.
     local elapsed = 0
     frame:SetScript("OnUpdate", function(_, dt)
         elapsed = elapsed + dt
@@ -541,52 +677,61 @@ function UI:Refresh()
     end
 end
 
-for _, msg in ipairs({ "SETS_CHANGED", "RULES_CHANGED", "RULE_STATE_CHANGED", "OPTIONS_CHANGED" }) do
+for _, msg in ipairs({ "SETS_CHANGED", "RULES_CHANGED", "RULE_STATE_CHANGED", "OPTIONS_CHANGED",
+    "BARS_CHANGED", "BANK_STATE_CHANGED" }) do
     ns:RegisterCallback(msg, function() UI:Refresh() end)
 end
 
 ---------------------------------------------------------------------------
--- Character pane: "Save Bars" / "Load Bars" under Blizzard's Equip / Save.
--- They act on whichever set is selected in the Equipment Manager list.
+-- Character pane: To Bank / From Bank under Blizzard's Equip / Save, shown
+-- while the bank is open. They act on the set selected in that list.
 ---------------------------------------------------------------------------
+local paneButtons
+
 local function selectedPaneSet()
     local pane = PaperDollFrame and PaperDollFrame.EquipmentManagerPane
-    return pane and pane.selectedSetID
+    local id = pane and pane.selectedSetID
+    return ns.Sets:Exists(id) and id or nil
+end
+
+local function updatePaneButtons()
+    if not paneButtons then return end
+    local id = selectedPaneSet()
+    local open = ns.Bank.isOpen
+    for _, b in ipairs(paneButtons) do b:SetShown(open) end
+    if not open then return end
+    local c = id and ns.Bank:Summarize(id)
+    paneButtons[1]:SetEnabled(c ~= nil and (c.worn + c.bags) > 0 and not ns.Bank:IsBusy())
+    paneButtons[2]:SetEnabled(c ~= nil and c.bank > 0 and not ns.Bank:IsBusy())
 end
 
 local function addPaneButtons()
     local pane = PaperDollFrame and PaperDollFrame.EquipmentManagerPane
-    if not pane or pane.TrepArmorySave then return end
+    if not pane or paneButtons then return end
 
-    local save = Button(pane, "Save Bars", 99, function()
+    local toBank = Button(pane, "To Bank", 99, function()
         local id = selectedPaneSet()
-        if id then ns.Sets:SaveBars(id) else ns:Print("Select a set in the list first.") end
+        if id then depositWithConfirm(id) end
     end)
-    save:SetHeight(20)
-    save:SetPoint("BOTTOM", pane, "BOTTOM", 50, 1)
-    local load = Button(pane, "Load Bars", 99, function()
+    toBank:SetHeight(20)
+    toBank:SetPoint("BOTTOM", pane, "BOTTOM", -50, 1)
+    local fromBank = Button(pane, "From Bank", 99, function()
         local id = selectedPaneSet()
-        if id then ns.Sets:LoadBars(id) else ns:Print("Select a set in the list first.") end
+        if id then ns.Bank:Withdraw(id) end
     end)
-    load:SetHeight(20)
-    load:SetPoint("BOTTOM", pane, "BOTTOM", -50, 1)
+    fromBank:SetHeight(20)
+    fromBank:SetPoint("BOTTOM", pane, "BOTTOM", 50, 1)
+    Tooltip(toBank, "TrepArmory: To Bank", "Move the selected set's worn and bagged items into your bank.")
+    Tooltip(fromBank, "TrepArmory: From Bank", "Move the selected set's banked items into your bags.")
 
-    for _, b in ipairs({ save, load }) do
-        b:SetScript("OnEnter", function(btn)
-            GameTooltip:SetOwner(btn, "ANCHOR_RIGHT")
-            GameTooltip:SetText("TrepArmory")
-            GameTooltip:AddLine("Acts on the set selected above. /ta for rules and options.", 1, 1, 1, true)
-            GameTooltip:Show()
-        end)
-        b:SetScript("OnLeave", GameTooltip_Hide)
-    end
+    paneButtons = { toBank, fromBank }
+    pane:HookScript("OnShow", updatePaneButtons)
+    hooksecurefunc("PaperDollEquipmentManagerPane_Update", updatePaneButtons)
+    updatePaneButtons()
+end
 
-    pane:HookScript("OnUpdate", function()
-        local id = selectedPaneSet()
-        save:SetEnabled(id ~= nil)
-        load:SetEnabled(id ~= nil and ns.Sets:HasBars(id))
-    end)
-    pane.TrepArmorySave, pane.TrepArmoryLoad = save, load
+for _, msg in ipairs({ "BANK_STATE_CHANGED", "SETS_CHANGED" }) do
+    ns:RegisterCallback(msg, updatePaneButtons)
 end
 
 ns:RegisterCallback("LOGIN", function()

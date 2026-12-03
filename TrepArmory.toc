@@ -1,6 +1,6 @@
 ## Interface: 16001
 ## Title: TrepArmory
-## Notes: Ties action bar layouts and conditional auto-equip rules to Blizzard Equipment Manager sets.
+## Notes: Conditional equipping and bank moves for Blizzard Equipment Manager sets, plus saved action bar layouts.
 ## Author: TrepGaming
 ## Version: @project-version@
 ## SavedVariables: TrepArmoryDB
@@ -12,6 +12,7 @@
 Core.lua
 Sets.lua
 Bars.lua
+Bank.lua
 Conditions.lua
 Rules.lua
 UI.lua

@@ -14,15 +14,15 @@ local ACCOUNT_DEFAULTS = {
         restorePrevious = true,     -- when no rule matches any more, re-equip what was worn before
         clearEmptySlots = true,     -- loading a bar layout empties slots that were empty when it was saved
         useHighestRank = true,      -- place the highest known rank of a saved spell
-        snapshotOnSave = false,     -- saving a set in the Equipment Manager also saves the current bars to it
         announce = true,            -- chat messages when sets/bars change automatically
     },
 }
 
 local CHAR_DEFAULTS = {
     dbVersion = 1,
-    links = {},     -- [equipmentSetID] = { name = setName, bars = layout|nil, loadBars = bool }
-    rules = {},     -- ordered list; first match wins
+    barLayouts = {},    -- ordered list of named action bar layouts
+    nextLayoutID = 1,
+    rules = {},         -- ordered list; first match wins
     nextRuleID = 1,
 }
 
@@ -172,9 +172,11 @@ local function trim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
 
 local HELP = {
     "/ta  -  open or close the TrepArmory window",
-    "/ta save <set>  -  save your current action bars to an Equipment Manager set",
-    "/ta load <set>  -  load the bars saved on a set (without changing gear)",
-    "/ta equip <set>  -  equip a set (bars follow if it has any)",
+    "/ta equip <set>  -  equip an Equipment Manager set",
+    "/ta deposit <set>  -  move a set's worn and bagged items into the bank (bank open)",
+    "/ta withdraw <set>  -  move a set's items from the bank into your bags (bank open)",
+    "/ta savebars <name>  -  save your action bars as a named layout",
+    "/ta loadbars <name>  -  load a saved bar layout",
     "/ta rules on|off  -  turn automatic rule swaps on or off",
     "/ta status  -  show which rule is active and what is queued",
 }
@@ -188,18 +190,27 @@ SlashCmdList.TREPARMORY = function(msg)
 
     if cmd == "" then
         ns.UI:Toggle()
-    elseif cmd == "save" or cmd == "load" or cmd == "equip" then
+    elseif cmd == "equip" or cmd == "deposit" or cmd == "withdraw" then
         local setID = ns.Sets:FindID(rest)
         if not setID then
             ns:Print("No Equipment Manager set named '%s'.", rest)
             return
         end
-        if cmd == "save" then
-            ns.Sets:SaveBars(setID)
-        elseif cmd == "load" then
-            ns.Sets:LoadBars(setID)
-        else
+        if cmd == "equip" then
             ns.Sets:Equip(setID, "slash command")
+        elseif cmd == "deposit" then
+            ns.Bank:Deposit(setID)
+        else
+            ns.Bank:Withdraw(setID)
+        end
+    elseif cmd == "savebars" then
+        ns.Bars:Save(rest)
+    elseif cmd == "loadbars" then
+        local layout = ns.Bars:FindByName(rest)
+        if layout then
+            ns.Bars:LoadLayout(layout.id)
+        else
+            ns:Print("No bar layout named '%s'.", rest)
         end
     elseif cmd == "rules" then
         local arg = rest:lower()

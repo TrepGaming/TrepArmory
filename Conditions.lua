@@ -8,9 +8,9 @@ ns.Conditions = Conditions
 
 local list, byKey = {}, {}
 
--- argType: nil (no argument), "number", "text", "lua"
-local function register(key, label, argType, eval, argHint)
-    local def = { key = key, label = label, argType = argType, eval = eval, argHint = argHint }
+-- argType: nil (no argument), "choice" (pick from choices()), "text", "lua"
+local function register(key, label, argType, eval, argHint, choices)
+    local def = { key = key, label = label, argType = argType, eval = eval, argHint = argHint, choices = choices }
     table.insert(list, def)
     byKey[key] = def
 end
@@ -49,14 +49,48 @@ register("dungeon",     "In a dungeon",          nil, function() return instance
 register("raid",        "In a raid instance",    nil, function() return instanceType() == "raid" end)
 register("battleground","In a battleground",     nil, function() return instanceType() == "pvp" end)
 register("arena",       "In an arena",           nil, function() return instanceType() == "arena" end)
-register("form", "Stance / form #", "number",
-    function(arg) return tonumber(arg) ~= nil and GetShapeshiftForm() == tonumber(arg) end,
-    "0 = none, 1+ = stance bar position")
-register("specgroup", "Talent group", "number",
+-- Forms/stances are stored by spell (ID + name), not by stance-bar position,
+-- because a druid's bar positions shift as new forms are learned. The name is
+-- compared too, so a form whose spell ID changes but keeps its name still
+-- matches. A form with a new name (e.g. Bear Form -> Dire Bear Form) has to be
+-- picked again.
+local function activeForm()
+    local index = GetShapeshiftForm()
+    if not index or index == 0 then return 0, nil end
+    local _, _, _, spellID = GetShapeshiftFormInfo(index)
+    return spellID, spellID and C_Spell.GetSpellName(spellID)
+end
+Conditions.ActiveForm = activeForm
+
+register("form", "Stance / form", "choice",
+    function(arg, cond)
+        local want = tonumber(arg)
+        if want == nil then return false end
+        local spellID, name = activeForm()
+        if want == 0 then return spellID == 0 end
+        return spellID == want or (name ~= nil and name == cond.argName)
+    end,
+    "Shows the forms or stances you know right now",
+    function()
+        local choices = { { value = 0, text = "No form / stance" } }
+        for i = 1, GetNumShapeshiftForms() do
+            local _, _, _, spellID = GetShapeshiftFormInfo(i)
+            if spellID then
+                table.insert(choices, { value = spellID, text = C_Spell.GetSpellName(spellID) or ("Form " .. i) })
+            end
+        end
+        return choices
+    end)
+
+register("specgroup", "Specialization", "choice",
     function(arg)
         return tonumber(arg) ~= nil and C_SpecializationInfo.GetActiveSpecGroup() == tonumber(arg)
     end,
-    "1 = primary, 2 = secondary")
+    "Primary or Secondary talents (dual spec)",
+    function()
+        return { { value = 1, text = "Primary" }, { value = 2, text = "Secondary" } }
+    end)
+
 register("zone", "Zone / subzone", "text", zoneMatches, "exact name, comma-separated for several")
 register("lua", "Lua test", "lua", nil, "expression, e.g. UnitLevel('player') < 60")
 
@@ -98,7 +132,7 @@ function Conditions:Get(key) return byKey[key] end
 function Conditions:Check(cond)
     local def = byKey[cond.key]
     if not def then return false end
-    local ok, value = pcall(def.eval, cond.arg)
+    local ok, value = pcall(def.eval, cond.arg, cond)
     if not ok then
         ns:Debug("Condition '%s' errored: %s", cond.key, tostring(value))
         return false
@@ -113,7 +147,7 @@ function Conditions:Describe(cond)
     if not def then return "?" .. tostring(cond.key) end
     local text = def.label
     if def.argType and cond.arg and cond.arg ~= "" then
-        text = text .. " = " .. tostring(cond.arg)
+        text = text .. " = " .. tostring(cond.argName or cond.arg)
     end
     if cond.negate then text = "not " .. text end
     return text

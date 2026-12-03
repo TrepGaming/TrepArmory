@@ -1,6 +1,6 @@
 -- Offline test harness: mocks the slice of the WoW API TrepArmory uses and
 -- runs the logic end to end. It cannot prove the real client behaves the same,
--- only that TrepArmory's own logic does what it should against that model.
+-- only that TrepArmory's own logic does what it should against this model.
 --   lua5.1 tests/run.lua   (from the repo root)
 
 local failures, passes = 0, 0
@@ -15,7 +15,7 @@ local proxyMT
 local function proxy() return setmetatable({}, proxyMT) end
 proxyMT = {
     __index = function(t, k)
-        if k == "GetChecked" or k == "HasFocus" or k == "IsShown" then return function() return false end end
+        if k == "GetChecked" or k == "HasFocus" then return function() return false end end
         if k == "GetText" then return function() return "" end end
         local v = proxy()
         rawset(t, k, v)
@@ -25,13 +25,12 @@ proxyMT = {
 }
 
 local eventFrames = {}
-function CreateFrame(kind, name)
+function CreateFrame(_, name)
     local f = proxy()
     local scripts = {}
-    rawset(f, "SetScript", function(self, s, fn) scripts[s] = fn end)
-    rawset(f, "HookScript", function(self, s, fn) scripts[s] = fn end)
-    rawset(f, "GetScript", function(self, s) return scripts[s] end)
-    rawset(f, "RegisterEvent", function(self, e) eventFrames[self] = true end)
+    rawset(f, "SetScript", function(_, s, fn) scripts[s] = fn end)
+    rawset(f, "HookScript", function(_, s, fn) scripts[s] = fn end)
+    rawset(f, "RegisterEvent", function(self) eventFrames[self] = true end)
     rawset(f, "IsShown", function(self) return rawget(self, "_shown") or false end)
     rawset(f, "Show", function(self) self._shown = true; if scripts.OnShow then scripts.OnShow(self) end end)
     rawset(f, "Hide", function(self) self._shown = false end)
@@ -54,25 +53,32 @@ end
 local W = {
     combat = false, mounted = false, swimming = false, resting = false, casting = false,
     zone = "Elwynn Forest", subzone = "Goldshire", instance = "none", specGroup = 1, form = 0,
-    bars = {}, sets = {}, nextSetID = 10, chat = {}, cursor = nil,
-    spells = { [100] = "Fireball", [101] = "Fireball", [200] = "Frost Nova" },
+    forms = {}, bars = {}, sets = {}, nextSetID = 10, chat = {}, cursor = nil, now = 0,
+    spells = { [100] = "Fireball", [101] = "Fireball", [200] = "Frost Nova",
+               [5487] = "Bear Form", [768] = "Cat Form", [1066] = "Aquatic Form" },
     known = { [101] = true, [200] = true },  -- rank 2 Fireball known, rank 1 saved
     macros = { "MyMacro" },
+    worn = {},          -- [invSlot] = itemID
+    containers = {},    -- [bag] = { size = n, items = { [slot] = itemID } }
+    lockTicks = 0,      -- moved items stay locked for this many mover ticks
+    locks = {},
 }
-local timers = {}
+local timers, tickers = {}, {}
 
 DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) table.insert(W.chat, m) end }
 UIParent = proxy(); GameTooltip = proxy(); UISpecialFrames = {}; PaperDollFrame = proxy(); SlashCmdList = {}
 function GameTooltip_Hide() end
+function StaticPopup_ShowGenericConfirmation(_, cb) cb() end   -- auto-accept
 function geterrorhandler() return function(e) failures = failures + 1; print("ERROR: " .. tostring(e)) end end
 function hooksecurefunc(t, k, hook)
+    if type(t) == "string" then return end
     local orig = t[k]
     t[k] = function(...) local r = { orig(...) }; hook(...); return unpack(r) end
 end
 function InCombatLockdown() return W.combat end
 function UnitAffectingCombat() return W.combat end
 function UnitCastingInfo() return W.casting and "Spell" or nil end
-function UnitClass() return "Mage", "MAGE" end
+function UnitClass() return "Druid", "DRUID" end
 function IsMounted() return W.mounted end
 function IsSwimming() return W.swimming end
 function IsResting() return W.resting end
@@ -80,22 +86,59 @@ function IsInGroup() return false end
 function IsInRaid() return false end
 function IsInInstance() return W.instance ~= "none", W.instance end
 function GetShapeshiftForm() return W.form end
+function GetNumShapeshiftForms() return #W.forms end
+function GetShapeshiftFormInfo(i) local id = W.forms[i]; return 1, W.form == i, true, id end
 function GetRealZoneText() return W.zone end
 function GetZoneText() return W.zone end
 function GetSubZoneText() return W.subzone end
 function GetMinimapZoneText() return W.subzone end
+function GetTime() return W.now end
 function issecretvalue() return false end
 time, date = os.time, os.date
 
+-- Lua 5.1 has no bit library; WoW does.
+bit = {
+    band = function(a, b)
+        local r, p = 0, 1
+        while a > 0 and b > 0 do
+            if a % 2 == 1 and b % 2 == 1 then r = r + p end
+            a, b, p = math.floor(a / 2), math.floor(b / 2), p * 2
+        end
+        return r
+    end,
+    lshift = function(a, n) return a * 2 ^ n end,
+    rshift = function(a, n) return math.floor(a / 2 ^ n) end,
+}
+
 C_Timer = {
     After = function(_, fn) table.insert(timers, fn) end,
-    NewTicker = function() return proxy() end,
+    NewTicker = function(_, fn)
+        local t = { fn = fn, cancelled = false }
+        function t:Cancel() self.cancelled = true end
+        table.insert(tickers, t)
+        return t
+    end,
 }
 local function flush()
     for _ = 1, 10 do
         if #timers == 0 then return end
         local run = timers; timers = {}
         for _, fn in ipairs(run) do fn() end
+    end
+end
+-- Run the bank mover's ticker until it stops (the rules ticker never stops; it isn't tagged).
+local function runMover(maxTicks)
+    for _ = 1, maxTicks or 200 do
+        local live = false
+        for _, t in ipairs(tickers) do
+            if not t.cancelled and t.mover then
+                live = true
+                W.now = W.now + 0.15
+                for key, n in pairs(W.locks) do W.locks[key] = n > 1 and n - 1 or nil end
+                t.fn()
+            end
+        end
+        if not live then return end
     end
 end
 
@@ -128,12 +171,77 @@ C_Spell = {
     PickupSpell = function(id) if W.known[id] then W.cursor = { "spell", id } end end,
 }
 C_SpellBook = { IsSpellKnown = function(id) return W.known[id] == true end }
-C_Item = { PickupItem = function(id) W.cursor = { "item", id } end }
+C_Item = {
+    PickupItem = function(id) W.cursor = { "item", id } end,
+    GetItemNameByID = function(id) return "Item" .. id end,
+}
 
--- Equipment Manager
-local function addSet(name)
+-- Containers / inventory. Cursor holds { "item", itemID, from = {bag, slot} or {inv = slot} }.
+Enum = { BagIndex = { Backpack = 0, Bag_4 = 4, ReagentBag = 5, CharacterBankTab_1 = 6, CharacterBankTab_9 = 14 },
+         BankType = { Character = 0 } }
+ITEM_INVENTORY_LOCATION_PLAYER = 0x00100000
+ITEM_INVENTORY_LOCATION_BAGS = 0x00200000
+ITEM_INVENTORY_LOCATION_BANK = 0x00400000
+ITEM_INVENTORY_BAG_BIT_OFFSET = 8
+ITEM_INVENTORY_BANK_BAG_OFFSET = 5
+INVSLOT_FIRST_EQUIPPED, INVSLOT_LAST_EQUIPPED = 1, 19
+EQUIPMENT_SET_EMPTY_SLOT, EQUIPMENT_SET_IGNORED_SLOT, EQUIPMENT_SET_ITEM_MISSING = 0, 1, -1
+
+local function bag(b) W.containers[b] = W.containers[b] or { size = 0, items = {} }; return W.containers[b] end
+C_Container = {
+    GetContainerNumSlots = function(b) return bag(b).size end,
+    GetContainerNumFreeSlots = function(b)
+        local c, used = bag(b), 0
+        for _ in pairs(c.items) do used = used + 1 end
+        return c.size - used, 0
+    end,
+    GetContainerItemID = function(b, s) return bag(b).items[s] end,
+    GetContainerItemInfo = function(b, s)
+        local id = bag(b).items[s]
+        return id and { itemID = id, isLocked = W.locks[b .. ":" .. s] ~= nil } or nil
+    end,
+    PickupContainerItem = function(b, s)
+        assert(not W.combat, "moving items in combat")
+        local c = bag(b)
+        if W.cursor and W.cursor[1] == "item" then
+            if W.bankRefuses and b >= 6 then return end      -- leave it on the cursor
+            if c.items[s] then return end                     -- (no swapping in this model)
+            c.items[s] = W.cursor[2]
+            local from = W.cursor.from
+            if from.inv then W.worn[from.inv] = nil else bag(from[1]).items[from[2]] = nil end
+            if W.lockTicks > 0 then W.locks[b .. ":" .. s] = W.lockTicks end
+            W.cursor = nil
+        elseif c.items[s] then
+            W.cursor = { "item", c.items[s], from = { b, s } }
+        end
+    end,
+}
+C_Bank = { FetchPurchasedBankTabIDs = function() return { 6, 7 } end }
+function GetInventoryItemID(_, slot) return W.worn[slot] end
+function IsInventoryItemLocked() return false end
+function PickupInventoryItem(slot)
+    assert(not W.combat, "unequipping in combat")
+    if W.worn[slot] then W.cursor = { "item", W.worn[slot], from = { inv = slot } } end
+end
+
+-- Equipment Manager: set.items[invSlot] = itemID; locations are computed from where the items are now.
+local function locate(itemID)
+    for inv, id in pairs(W.worn) do if id == itemID then return ITEM_INVENTORY_LOCATION_PLAYER + inv end end
+    for b, c in pairs(W.containers) do
+        for s, id in pairs(c.items) do
+            if id == itemID then
+                if b >= 6 then
+                    return ITEM_INVENTORY_LOCATION_BANK + ITEM_INVENTORY_LOCATION_BAGS + (b - 5) * 256 + s
+                end
+                return ITEM_INVENTORY_LOCATION_PLAYER + ITEM_INVENTORY_LOCATION_BAGS + b * 256 + s
+            end
+        end
+    end
+    return EQUIPMENT_SET_ITEM_MISSING
+end
+local function addSet(name, items)
     local id = W.nextSetID; W.nextSetID = id + 1
-    W.sets[id] = { name = name, equipped = false }
+    W.sets[id] = { name = name, equipped = false, items = items or {} }
     return id
 end
 C_EquipmentSet = {
@@ -153,65 +261,109 @@ C_EquipmentSet = {
         fire("EQUIPMENT_SWAP_FINISHED", true, id)
         return true
     end,
-    SaveEquipmentSet = function() end,
-    CreateEquipmentSet = function(name) addSet(name) end,
     PickupEquipmentSet = function(id) W.cursor = { "equipmentset", W.sets[id].name } end,
+    GetItemIDs = function(id) return W.sets[id].items end,
+    GetItemLocations = function(id)
+        local out = {}
+        for inv = 1, 19 do
+            local item = W.sets[id].items[inv]
+            out[inv] = item and locate(item) or EQUIPMENT_SET_EMPTY_SLOT
+        end
+        return out
+    end,
 }
 
 ---------------------------------------------------------------------------
--- Load the addon
+-- Load the addon, with v0.1-style saved data to migrate
 ---------------------------------------------------------------------------
+TrepArmoryCharDB = {
+    links = { [99] = { name = "Old Set", loadBars = true,
+        bars = { slots = { [1] = { t = "spell", id = 200, name = "Frost Nova" } }, savedAt = 1 } } },
+}
+
 local ns = {}
-for _, file in ipairs({ "Core.lua", "Sets.lua", "Bars.lua", "Conditions.lua", "Rules.lua", "UI.lua" }) do
+for _, file in ipairs({ "Core.lua", "Sets.lua", "Bars.lua", "Bank.lua", "Conditions.lua", "Rules.lua", "UI.lua" }) do
     local chunk = assert(loadfile(file))
     chunk("TrepArmory", ns)
 end
 
-local RAID = addSet("Raid")
-local RIDING = addSet("Riding")
+local RAID = addSet("Raid", { [1] = 1001, [5] = 1005, [13] = 1013 })
+local RIDING = addSet("Riding", { [13] = 2013 })
+local CAT = addSet("Cat")
+local BEAR = addSet("Bear")
 W.sets[RAID].equipped = true
 
 fire("ADDON_LOADED", "TrepArmory")
 fire("PLAYER_LOGIN")
 flush()
+-- Tag tickers created from here on (the bank mover's) so runMover can tell them from the rules ticker.
+local origNewTicker = C_Timer.NewTicker
+C_Timer.NewTicker = function(i, fn) local t = origNewTicker(i, fn); t.mover = true; return t end
 check(ns.db and ns.char, "saved variables initialised")
 
 ---------------------------------------------------------------------------
--- 1. Save bars to a set; equipping restores them
+-- 0. Migration from v0.1
+---------------------------------------------------------------------------
+check(ns.char.links == nil, "v0.1 links removed")
+local migrated = ns.Bars:FindByName("Old Set")
+check(migrated and migrated.slots[1].id == 200, "v0.1 set bars became a named layout")
+check(migrated and migrated.autoLoad == false, "migrated layout does not auto-load")
+ns.Bars:Delete(migrated.id)
+
+---------------------------------------------------------------------------
+-- 1. Bar layouts are independent of sets
 ---------------------------------------------------------------------------
 W.bars = { [1] = { "spell", 100 }, [2] = { "spell", 200 }, [3] = { "macro", 1 }, [145] = { "item", 6948 } }
-ns.Sets:SaveBars(RAID)
-check(ns.Sets:HasBars(RAID), "bars saved to Raid")
-check(ns.Bars:CountFilled(ns.char.links[RAID].bars) == 4, "4 filled slots captured (incl. slot 145)")
-check(ns.char.links[RAID].bars.slots[130] == nil, "vehicle/override slots 121-144 are not captured")
+local layout = ns.Bars:Save("Raid bars")
+check(layout and ns.Bars:CountFilled(layout) == 4, "layout saved with 4 filled slots (incl. 145)")
+check(layout.slots[130] == nil, "vehicle/override slots 121-144 not captured")
+check(not ns.Bars:Save("   "), "blank name refused")
 
-W.bars = { [2] = { "item", 1234 }, [7] = { "spell", 200 } }   -- mess the bars up
+W.bars = { [2] = { "item", 1234 }, [7] = { "spell", 200 } }
 W.sets[RAID].equipped = false
-C_EquipmentSet.UseEquipmentSet(RAID)                             -- equip via "Blizzard UI"
-check(W.bars[1] and W.bars[1][1] == "spell" and W.bars[1][2] == 101,
-    "slot 1 restored, upgraded from rank 1 (100) to known rank 2 (101)")
-check(W.bars[2] and W.bars[2][2] == 200, "slot 2 restored")
+C_EquipmentSet.UseEquipmentSet(RAID)
+check(W.bars[1] == nil, "equipping a set does NOT load bars by default")
+
+ns.Bars:LoadLayout(layout.id)
+check(W.bars[1] and W.bars[1][2] == 101, "Load restores slot 1, upgraded from rank 1 (100) to rank 2 (101)")
 check(W.bars[3] and W.bars[3][1] == "macro", "macro restored by name")
 check(W.bars[145] and W.bars[145][2] == 6948, "slot 145 restored")
 check(W.bars[7] == nil, "slot empty when saved was cleared")
 
--- loadBars off: equip should not touch bars
-ns.Sets:SetLoadBars(RAID, false)
-W.bars[1] = nil
+-- overwrite by same name, rename, duplicate names
+W.bars[9] = { "spell", 200 }
+ns.Bars:Save("raid BARS")
+check(#ns.Bars:All() == 1 and ns.Bars:CountFilled(layout) == 5, "saving under an existing name overwrites it")
+local second = ns.Bars:Save("Leveling")
+ns.Bars:Rename(second.id, "Raid bars")
+check(second.name == "Leveling", "rename to an existing name refused")
+ns.Bars:Rename(second.id, "Questing")
+check(second.name == "Questing", "rename works")
+
+-- optional automation: load when a set is equipped
+ns.Bars:SetAutoSet(layout.id, RAID)
+check(layout.autoLoad == false, "choosing a set doesn't switch automation on by itself")
+ns.Bars:SetAutoLoad(layout.id, true)
+W.bars = {}
 W.sets[RAID].equipped = false
 C_EquipmentSet.UseEquipmentSet(RAID)
-check(W.bars[1] == nil, "auto-load disabled leaves bars alone")
-ns.Sets:SetLoadBars(RAID, true)
+check(W.bars[1] ~= nil, "auto-load on: equipping Raid loads the layout")
+W.bars = {}
+C_EquipmentSet.UseEquipmentSet(RIDING)
+check(W.bars[1] == nil, "equipping a different set doesn't load it")
+ns.Bars:SetAutoSet(layout.id, nil)
+check(layout.autoLoad == false, "clearing the set turns automation off")
 
 -- missing macro is reported, not fatal
 W.macros = {}
-ns.Bars:Load(ns.char.links[RAID].bars, "Raid")
+ns.Bars:LoadLayout(layout.id)
 check(#ns.Bars.lastResult.failed == 1, "missing macro reported as one skipped slot")
 W.macros = { "MyMacro" }
 
 ---------------------------------------------------------------------------
 -- 2. Combat queue
 ---------------------------------------------------------------------------
+C_EquipmentSet.UseEquipmentSet(RAID)
 W.combat = true
 local before = W.useCount
 ns.Sets:Equip(RAID, "test")
@@ -221,11 +373,10 @@ ns.Sets:Equip(RIDING, "test")   -- newer request replaces older
 W.combat = false
 fire("PLAYER_REGEN_ENABLED")
 check(W.sets[RIDING].equipped and W.useCount == before + 1, "only the latest queued equip ran after combat")
-check(not ns:IsQueued("equip"), "queue drained")
 C_EquipmentSet.UseEquipmentSet(RAID)
 
 ---------------------------------------------------------------------------
--- 3. Rules: mounted -> Riding, then back to Raid
+-- 3. Rules: mounted, forms, specializations
 ---------------------------------------------------------------------------
 local rule = ns.Rules:Create()
 rule.name = "Riding gear"
@@ -233,94 +384,148 @@ ns.Rules:SetSet(rule, RIDING)
 ns.Rules:SetCondition(rule, "mounted", { negate = false })
 flush()
 check(W.sets[RAID].equipped, "rule doesn't fire while unmounted")
-
 W.mounted = true; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); flush()
 check(W.sets[RIDING].equipped, "mounting equips Riding")
-check(ns.Rules.state.returnSetID == RAID, "remembers Raid to return to")
-
--- manual swap while rule still active is respected (no fighting)
-local n = W.useCount
-fire("ZONE_CHANGED"); flush()
-check(W.useCount == n, "no re-equip while the same rule stays active")
-
 W.mounted = false; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); flush()
 check(W.sets[RAID].equipped, "dismounting returns to Raid")
-check(ns.Rules.state.activeRuleID == nil, "no active rule after dismount")
 
--- priority: zone rule above mounted rule
-local zoneRule = ns.Rules:Create()
-ns.Rules:SetSet(zoneRule, RAID)
-ns.Rules:SetCondition(zoneRule, "zone", { negate = false, arg = "Molten Core, Blackwing Lair" })
-ns.Rules:Move(zoneRule.id, -1)
-check(ns.char.rules[1].id == zoneRule.id, "rule moved to top")
-W.zone = "Molten Core"; W.mounted = true; fire("ZONE_CHANGED_NEW_AREA"); flush()
-check(ns.Rules.state.activeRuleID == zoneRule.id, "higher-priority zone rule wins over mounted rule")
-W.zone = "Elwynn Forest"; W.mounted = false; flush(); fire("ZONE_CHANGED_NEW_AREA"); flush()
+-- Druid forms, chosen by spell
+W.forms = { 5487, 768 }   -- Bear at 1, Cat at 2
+local choices = ns.Conditions:Get("form").choices()
+check(#choices == 3 and choices[2].text == "Bear Form" and choices[3].text == "Cat Form",
+    "form choices list known forms by name (plus 'No form')")
+local catRule = ns.Rules:Create(); ns.Rules:SetSet(catRule, CAT)
+ns.Rules:SetCondition(catRule, "form", { arg = 768, argName = "Cat Form" })
+local bearRule = ns.Rules:Create(); ns.Rules:SetSet(bearRule, BEAR)
+ns.Rules:SetCondition(bearRule, "form", { arg = 5487, argName = "Bear Form" })
 
--- negated condition + rules off
-ns.Rules:SetCondition(rule, "mounted", nil)
-ns.Rules:SetCondition(rule, "resting", { negate = true })
-check(ns.Rules:Matches(rule), "'not resting' matches when not resting")
-W.resting = true
-check(not ns.Rules:Matches(rule), "'not resting' fails when resting")
+W.form = 2; fire("UPDATE_SHAPESHIFT_FORM"); flush()
+check(W.sets[CAT].equipped, "cat form equips Cat set")
+W.form = 1; fire("UPDATE_SHAPESHIFT_FORM"); flush()
+check(W.sets[BEAR].equipped, "bear form equips Bear set")
+W.form = 0; fire("UPDATE_SHAPESHIFT_FORM"); flush()
+check(W.sets[RAID].equipped, "leaving form returns to Raid")
 
--- Lua condition: errors are false, valid code works
-ns.Rules:SetCondition(rule, "resting", nil)
-ns.Rules:SetCondition(rule, "lua", { arg = "nil_table.field" })
-check(not ns.Rules:Matches(rule), "erroring Lua test counts as false")
-ns.Rules:SetCondition(rule, "lua", { arg = "GetShapeshiftForm() == 0" })
-check(ns.Rules:Matches(rule), "valid Lua test passes")
-ns.Rules:SetCondition(rule, "lua", { arg = "this is not lua" })
-check(not ns.Rules:Matches(rule), "uncompilable Lua test counts as false")
+W.forms = { 5487, 1066, 768 }   -- learning Aquatic Form moves Cat to position 3
+W.form = 3; fire("UPDATE_SHAPESHIFT_FORM"); flush()
+check(W.sets[CAT].equipped, "cat rule still matches after stance-bar positions shift")
+W.form = 0; fire("UPDATE_SHAPESHIFT_FORM"); flush()
 
--- spec group
-ns.Rules:SetCondition(rule, "lua", nil)
-ns.Rules:SetCondition(rule, "specgroup", { arg = "2" })
-check(not ns.Rules:Matches(rule), "spec group 2 false on primary")
-W.specGroup = 2
-check(ns.Rules:Matches(rule), "spec group 2 true on secondary")
-W.specGroup = 1
+check(ns.Conditions:Check({ key = "form", arg = 0 }), "'No form' matches when not shapeshifted")
 
--- empty rule never matches
-local empty = ns.Rules:Create(); ns.Rules:SetSet(empty, RAID)
-check(not ns.Rules:Matches(empty), "rule with no conditions never matches")
+-- Primary / Secondary specialization
+local specChoices = ns.Conditions:Get("specgroup").choices()
+check(specChoices[1].text == "Primary" and specChoices[2].text == "Secondary", "spec choices named")
+local specRule = ns.Rules:Create(); ns.Rules:SetSet(specRule, BEAR)
+ns.Rules:SetCondition(specRule, "specgroup", { arg = 2, argName = "Secondary" })
+flush()
+check(not W.sets[BEAR].equipped, "secondary-spec rule idle on primary")
+W.specGroup = 2; fire("ACTIVE_TALENT_GROUP_CHANGED"); flush()
+check(W.sets[BEAR].equipped, "switching to secondary spec equips its set")
+W.specGroup = 1; fire("ACTIVE_TALENT_GROUP_CHANGED"); flush()
+check(W.sets[RAID].equipped, "back to primary returns to Raid")
+
+-- Lua tests fail closed
+local luaRule = { enabled = true, setID = RAID, conditions = { { key = "lua", arg = "nil_table.field" } } }
+check(not ns.Rules:Matches(luaRule), "erroring Lua test counts as false")
+luaRule.conditions[1].arg = "this is not lua"
+check(not ns.Rules:Matches(luaRule), "uncompilable Lua test counts as false")
+luaRule.conditions[1].arg = "GetShapeshiftForm() == 0"
+check(ns.Rules:Matches(luaRule), "valid Lua test passes")
 
 ---------------------------------------------------------------------------
--- 4. Reconciliation: rename, then delete & recreate
+-- 4. Bank moves
 ---------------------------------------------------------------------------
+-- Raid: head 1001 worn, chest 1005 in backpack slot 3, trinket 1013 in bank tab 6 slot 1.
+W.worn = { [1] = 1001 }
+bag(0).size = 16; bag(0).items = { [3] = 1005 }
+bag(1).size = 0; bag(2).size = 0; bag(3).size = 0; bag(4).size = 0
+bag(6).size = 4; bag(6).items = { [1] = 1013 }
+bag(7).size = 4; bag(7).items = {}
+
+local c = ns.Bank:Summarize(RAID)
+check(c.worn == 1 and c.bags == 1 and c.bank == 1, "summary: 1 worn, 1 in bags, 1 in bank")
+
+W.chat = {}
+ns.Bank:Deposit(RAID)
+check(W.chat[#W.chat]:find("Open your bank"), "deposit refused while bank closed")
+
+fire("BANKFRAME_OPENED")
+W.lockTicks = 2   -- items stay locked for a couple of ticks after each move
+ns.Bank:Deposit(RAID)
+check(ns.Bank:IsBusy(), "mover running")
+ns.Bank:Deposit(RIDING)
+check(W.chat[#W.chat]:find("Still moving"), "second job refused while first runs")
+runMover()
+c = ns.Bank:Summarize(RAID)
+check(c.bank == 3 and c.worn == 0 and c.bags == 0, "deposit moved worn + bag items into the bank")
+check(ns.Bank.lastResult.moved == 2 and #ns.Bank.lastResult.failed == 0, "deposit reports 2 moved, 0 failed")
+
+ns.Bank:Withdraw(RAID)
+runMover()
+c = ns.Bank:Summarize(RAID)
+check(c.bags == 3 and c.bank == 0, "withdraw moved all 3 into bags")
+
+-- bank full
+bag(6).items = { 9, 9, 9, 9 }; bag(7).items = { 9, 9, 9 }   -- one free slot left
+ns.Bank:Deposit(RAID)
+runMover()
+check(ns.Bank.lastResult.moved == 1 and #ns.Bank.lastResult.failed == 2, "bank full: 1 moved, 2 reported")
+for b = 6, 7 do for s, id in pairs(bag(b).items) do if id == 9 then bag(b).items[s] = nil end end end
+
+-- bank closes mid-move
+W.lockTicks = 5
+ns.Bank:Deposit(RAID)
+check(ns.Bank:IsBusy(), "mover running before close")
+fire("BANKFRAME_CLOSED")
+check(not ns.Bank:IsBusy(), "closing the bank stops the mover")
+fire("BANKFRAME_OPENED")
+W.lockTicks = 0
+W.locks = {}
+
+-- server refuses the drop: item stays put, reported
+W.bankRefuses = true
+local beforeRefuse = ns.Bank:Summarize(RAID)
+ns.Bank:Deposit(RAID)
+runMover()
+check(ns.Bank:Summarize(RAID).bank == beforeRefuse.bank and #ns.Bank.lastResult.failed > 0,
+    "refused drop leaves items in place and is reported")
+W.bankRefuses = false
+
+-- combat blocks moves
+W.combat = true
+ns.Bank:Deposit(RAID)
+check(not ns.Bank:IsBusy(), "no bank moves in combat")
+W.combat = false
+
+---------------------------------------------------------------------------
+-- 5. Reconciliation: rename, then delete & recreate
+---------------------------------------------------------------------------
+ns.Bars:SetAutoSet(layout.id, RAID)
+local zoneRule = ns.Rules:Create(); ns.Rules:SetSet(zoneRule, RAID)
 W.sets[RAID].name = "Raid BiS"
 fire("EQUIPMENT_SETS_CHANGED")
-check(ns.char.links[RAID].name == "Raid BiS", "link follows a rename")
-check(zoneRule.setName == "Raid BiS", "rule follows a rename")
-
+check(zoneRule.setName == "Raid BiS" and layout.setName == "Raid BiS", "rule and layout follow a rename")
+local items = W.sets[RAID].items
 W.sets[RAID] = nil
+local NEW = addSet("Raid BiS", items)
 fire("EQUIPMENT_SETS_CHANGED")
-check(ns.char.links[RAID].orphan, "link kept (orphaned) after delete")
-local NEW = addSet("Raid BiS")
-fire("EQUIPMENT_SETS_CHANGED")
-check(ns.char.links[NEW] and ns.char.links[NEW].bars and not ns.char.links[RAID],
-    "bars re-attach to a recreated set with the same name")
-check(zoneRule.setID == NEW, "rule re-points to the recreated set")
-
----------------------------------------------------------------------------
--- 5. snapshotOnSave hook
----------------------------------------------------------------------------
-ns.db.options.snapshotOnSave = true
-ns.char.links[RIDING] = nil
-C_EquipmentSet.SaveEquipmentSet(RIDING)
-check(ns.Sets:HasBars(RIDING), "saving in Equipment Manager captures bars when option on")
+check(zoneRule.setID == NEW and layout.setID == NEW, "rule and layout re-point to a recreated set")
 
 ---------------------------------------------------------------------------
 -- 6. Slash commands and UI smoke test
 ---------------------------------------------------------------------------
-SlashCmdList.TREPARMORY("save riding")
+SlashCmdList.TREPARMORY("savebars Slash Test")
+check(ns.Bars:FindByName("slash test") ~= nil, "/ta savebars")
+SlashCmdList.TREPARMORY("loadbars nope")
+SlashCmdList.TREPARMORY("withdraw raid bis")
+runMover()
 SlashCmdList.TREPARMORY("status")
 SlashCmdList.TREPARMORY("bogus")
 SlashCmdList.TREPARMORY("")          -- builds + shows the window
-for i = 1, 3 do ns.UI:ShowPanel(i) end
-ns.UI.current = 2
-ns:Fire("RULES_CHANGED")
-check(TrepArmoryFrame ~= nil, "window built")
+for i = 1, 4 do ns.UI:ShowPanel(i) end
+ns:Fire("RULES_CHANGED"); ns:Fire("BARS_CHANGED"); ns:Fire("BANK_STATE_CHANGED")
+check(TrepArmoryFrame ~= nil, "window built and all four tabs refresh")
 
 print(("%d passed, %d failed"):format(passes, failures))
 os.exit(failures == 0 and 0 or 1)

@@ -1,48 +1,69 @@
 # TrepArmory
 
-An addon for **WoW: Forever** (Interface 16001) that builds on Blizzard's own **Equipment Manager** rather than replacing it:
+An addon for **WoW: Forever** (Interface 16001) built around Blizzard's own **Equipment Manager** sets.
 
-- **Action bars belong to sets.** Save your current bars onto any Equipment Manager set. When that set is equipped, by any route (the character pane, `/equipset`, an equipment-set button on your bars, or a TrepArmory rule), its bars load too.
-- **Conditional auto-equip.** Ordered rules equip a set while their conditions hold, then put back what you were wearing when they stop.
-- **No second set list.** Gear lives in Blizzard's sets. TrepArmory only stores the extra data (bars, rules), keyed to the set and kept in sync through renames, deletes and re-creates.
+- **Automatic set swaps.** Rules equip a set while their conditions hold, for example when you're mounted, in Cat Form vs Bear Form, or on your Primary vs Secondary specialization. When a rule stops matching, the set you were wearing comes back.
+- **Bank moves.** With the bank open, one click moves a set's items, worn or in your bags, into your character bank. Another click brings them back to your bags.
+- **Saved action bar layouts (optional).** Save your bars under a name and load them whenever you like. A layout is not tied to gear. If you want it to follow a set, turn that on for that layout.
+
+Gear always lives in Blizzard's sets. TrepArmory stores only your rules and bar layouts, and keeps them pointing at the right set through renames and delete-and-recreate.
 
 ## Using it
 
 | Where | What |
 |---|---|
-| Character pane → Equipment Manager | **Save Bars** / **Load Bars** under Blizzard's Equip / Save act on the selected set |
-| `/ta` (or the addon compartment button) | Window with the **Sets & Bars**, **Rules** and **Options** tabs |
-| `/ta save <set>` | Save current bars to a set |
-| `/ta load <set>` | Load a set's bars without changing gear |
-| `/ta equip <set>` | Equip a set (its bars follow) |
+| `/ta` (or the addon compartment button) | Window with the **Sets**, **Rules**, **Action Bars** and **Options** tabs |
+| Character pane → Equipment Manager (bank open) | **To Bank** / **From Bank** under Blizzard's Equip / Save act on the selected set |
+| `/ta equip <set>` | Equip a set |
+| `/ta deposit <set>` / `/ta withdraw <set>` | Move a set's items into / out of the bank (bank must be open) |
+| `/ta savebars <name>` / `/ta loadbars <name>` | Save / load a named action bar layout |
 | `/ta rules on\|off` | Pause or resume automatic swaps |
 | `/ta status` | Active rule, the set it will return to, and anything waiting for combat to end |
 
-### Rule conditions
+### Rules
 
-Mounted, Swimming, In combat, Resting, In a group, In a raid group, In a dungeon, In a raid instance, In a battleground, In an arena, Stance/form #, Talent group (1 = primary, 2 = secondary), Zone/subzone (exact names, comma-separated), and a Lua test.
+Each rule has an **Equip set** and a list of conditions. You can set each condition to **Yes**, **No** or **—** (ignored). A rule matches when every condition that is set holds, and a rule with no conditions never matches. Rules are checked top to bottom and the first match wins. TrepArmory only acts when the matching rule *changes*, so it won't undo a manual swap while a rule is still in effect.
 
-Each condition can be set to **Yes**, **No** or **—** (ignored). A rule matches when every condition that is set holds, and a rule with no conditions never matches. Rules are checked top to bottom and the first match wins. TrepArmory only acts when the matching rule *changes*, so it won't undo a manual swap while a rule is still in effect.
+The available conditions are:
 
-Example: *Riding gear*, Mounted = Yes → equip "Riding" (carrot trinket, spurs). Dismount and your previous set comes back.
+- **Mounted**, **Swimming**, **In combat**, **Resting**
+- **In a group**, **In a raid group**
+- **In a dungeon**, **In a raid instance**, **In a battleground**, **In an arena**
+- **Stance / form**: pick from the forms or stances you know (Cat Form, Bear Form, Battle Stance, Stealth…). It is stored by spell, so it keeps matching when learning a new form shifts your stance bar.
+- **Specialization**: Primary or Secondary
+- **Zone / subzone**: exact names, comma-separated
+- **Lua test**: for anything else
 
-## How it behaves in combat
+Examples:
+- *Riding*: Mounted = Yes → equip "Riding" (carrot trinket, spurs)
+- *Cat*: Stance / form = Yes, Cat Form → equip "Feral DPS"
+- *Bear*: Stance / form = Yes, Bear Form → equip "Feral Tank"
+- *Healing*: Specialization = Yes, Secondary → equip "Resto"
 
-Armor can't be changed in combat, and placing actions on bars is blocked then too. Swaps and bar loads that happen during a fight are queued and run when combat ends. If several are queued, only the latest one runs. A "Will equip … when combat ends" message tells you when this happens.
+### Bank
 
-## Status: v0.1, not yet tested in game
+With your bank open, **To Bank** moves the set's items into your character bank tabs. That includes items in your bags and items you're wearing, and if any are worn you're asked to confirm first. **From Bank** moves the set's banked items into your bags; equip the set afterwards, or let a rule do it. Items move one at a time, so a full set takes a couple of seconds. The move stops if you close the bank or enter combat, and a chat summary lists anything that couldn't move (for example, because the bank or bags are full).
+
+### Action bar layouts
+
+The **Action Bars** tab saves your current bars under a name. **Load**, **Update** (overwrite with your current bars), rename and delete are all there. A layout never loads on its own unless you tick *Load automatically when this set is equipped* and choose a set for it.
+
+## In combat
+
+Armor can't be changed in combat, and bars can't be edited then either. A rule that matches mid-fight (say, shifting from Cat to Bear) swaps your gear as soon as combat ends. If several swaps queue up, only the latest one runs.
+
+## Status: not yet tested in game
 
 The code targets the Forever client's real API. Every function it calls was checked against Blizzard's UI source for build 1.60.1 (71139). It passes lint and an offline test suite that mocks the game API (`lua5.1 tests/run.lua`). It has **not** been run in the Forever client yet, so expect rough edges, especially in the window layout. Report bugs as issues.
 
-Known gaps in v0.1:
-- Flyout buttons (e.g. portal flyouts) on bars aren't restored. They're reported as skipped.
-- Mounts are found through the Mount Journal's visible list. If a journal filter hides a mount, it's skipped.
-- There's no in-combat weapon-only swap. The whole set waits for combat to end.
-- "Highest rank" lookup goes by spell name. This hasn't been verified against every class spell on Forever.
+Known gaps:
+- No in-combat weapon-only swap. The whole set waits for combat to end.
+- Bank moves use your character bank tabs only, not the account bank.
+- On bar layouts: flyout buttons aren't restored, and a mount hidden by a Mount Journal filter is skipped.
 
 ## Install (from source)
 
-Clone or download this repository into the Forever client's `Interface/AddOns` folder as `TrepArmory` (the folder name must match the `.toc`).
+Clone or download this repository into the Forever client's `Interface/AddOns` folder as `TrepArmory`. The folder name must match the `.toc`.
 
 ## Development
 
