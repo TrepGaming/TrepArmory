@@ -80,9 +80,9 @@ With your bank open, **Equip** equips a set, **To Bank** moves a set's items fro
 - **Worn items stay on.** If the set shares pieces with what you're wearing (say Resto and Cat share a ring), only the pieces in your bags go to the bank. If you're wearing the whole set, a message asks you to equip the set you want to wear first.
 - Items move one at a time, so a full set takes a couple of seconds. The move stops if you close the bank or enter combat, and a chat summary lists anything that couldn't move (for example, because the bank or bags are full).
 
-**The bank panel** opens on the right side of the bank window. In **Options → Bank panel** you can:
-- turn it off (and, under **Character sheet**, turn off the To Bank / From Bank buttons under the Equipment Manager and the TrepArmory button),
-- attach it to the left, top or bottom side instead,
+**The bank panel** opens at the bank window's right side, top end. The **Bank** tab lets you:
+- turn it off, and turn off the To Bank / From Bank buttons under the Equipment Manager,
+- choose from 12 positions: Top Left / Center / Right, Bottom Left / Center / Right, Left Top / Center / Bottom, Right Top / Center / Bottom,
 - **Unlock** it and drag it anywhere. A dragged position is remembered, and stays put after you lock it again. Picking a side or **Reset position** attaches it to the bank window again.
 
 It attaches to whichever bank window is open: Blizzard's, EllesmereUI's, or a bag addon's (Baganator, Bagnon…), which it finds as the large visible window with "bank" in its name. `/ta bankframe` (or the Options tab) shows which window it attached to. If none is found it opens in a default spot; unlock it and drag it where you want.

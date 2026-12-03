@@ -935,7 +935,6 @@ local OPTIONS = {
     { "announce", "Print a chat message when TrepArmory swaps gear or bars", nil },
 }
 
-local SIDES = { { "RIGHT", "Right" }, { "LEFT", "Left" }, { "TOP", "Top" }, { "BOTTOM", "Bottom" } }
 
 local function Header(parent, text)
     local h = Label(parent, text, "GameFontNormal")
@@ -997,61 +996,15 @@ function optionsPanel:Build(parent)
     self.reload = Button(p, "Reload UI", 90, function() ReloadUI() end)
     self.reload:SetPoint("TOPLEFT", self.themeNote, "BOTTOMLEFT", 0, -6)
 
-    -- Right column: bank panel
-    local bank = Header(p, "Bank panel")
-    bank:SetPoint("TOPLEFT", col, -150)
-    local bp = function() return ns.db.options.bankPanel end
-    self.bankEnabled = Check(p, "Show the TrepArmory panel when the bank opens", function(checked)
-        bp().enabled = checked and true or false
-        ns:Fire("BANKPANEL_CHANGED")
-    end)
-    self.bankEnabled:SetPoint("TOPLEFT", col, -172)
-
-    local sideLabel = Label(p, "Side of the bank window", "GameFontHighlightSmall")
-    sideLabel:SetPoint("TOPLEFT", col + 4, -206)
-    self.side = Dropdown(p, 110, "Right", function(_, root)
-        for _, side in ipairs(SIDES) do
-            root:CreateRadio(side[2],
-                function(value) return bp().custom == nil and bp().side == value end,
-                function(value)
-                    bp().side = value
-                    bp().custom = nil   -- picking a side snaps back from a custom position
-                    ns:Fire("BANKPANEL_CHANGED")
-                    self:Refresh()
-                end,
-                side[1])
-        end
-    end)
-    self.side:SetPoint("LEFT", sideLabel, "RIGHT", 10, 0)
-
-    self.unlock = Check(p, "Unlock (drag the panel anywhere)", function(checked)
-        bp().unlocked = checked and true or false
-        ns:Fire("BANKPANEL_CHANGED")
-        self:Refresh()
-    end)
-    self.unlock:SetPoint("TOPLEFT", col, -232)
-    self.resetPos = Button(p, "Reset position", 110, function()
-        bp().custom = nil
-        ns:Fire("BANKPANEL_CHANGED")
-        self:Refresh()
-    end)
-    self.resetPos:SetPoint("TOPLEFT", col + 4, -262)
-    self.posNote = Label(p, "", "GameFontDisableSmall")
-    self.posNote:SetPoint("TOPLEFT", self.resetPos, "BOTTOMLEFT", 0, -8)
-    self.posNote:SetWidth(300)
-
     local sheet = Header(p, "Character sheet")
-    sheet:SetPoint("TOPLEFT", col, -330)
-    self.paneButtons = Check(p, "To Bank / From Bank under the Equipment Manager", function(v)
-        ns.db.options.paneButtons = v and true or false
-        ns:Fire("CHARPANE_CHANGED")
-    end)
-    self.paneButtons:SetPoint("TOPLEFT", col, -352)
+    sheet:SetPoint("TOPLEFT", col, -150)
     self.charButton = Check(p, "TrepArmory button on the character sheet", function(v)
         ns.db.options.charButton = v and true or false
         ns:Fire("CHARPANE_CHANGED")
     end)
-    self.charButton:SetPoint("TOPLEFT", col, -378)
+    self.charButton:SetPoint("TOPLEFT", col, -172)
+    local bankNote = Label(p, "Bank panel settings are in the Bank tab.", "GameFontDisableSmall")
+    bankNote:SetPoint("TOPLEFT", col + 4, -206)
 
     local ver = Label(p, "TrepArmory " .. tostring(ns.version) .. "  •  /ta help for commands", "GameFontDisableSmall")
     ver:SetPoint("BOTTOMLEFT", 14, 12)
@@ -1076,24 +1029,7 @@ function optionsPanel:Refresh()
     end
     self.reload:SetShown(pendingReload)
 
-    self.paneButtons:SetChecked(o.paneButtons)
     self.charButton:SetChecked(o.charButton)
-    local b = o.bankPanel
-    self.bankEnabled:SetChecked(b.enabled)
-    self.side:GenerateMenu()
-    if b.custom then self.side:SetDefaultText("Custom") end
-    self.unlock:SetChecked(b.unlocked)
-    self.resetPos:SetEnabled(b.custom ~= nil)
-    local host = ns.BankPanel and ns.BankPanel.hostName
-    local hostLine = host and ("Last attached to: " .. host)
-        or "No bank window detected yet (open your bank)."
-    if b.custom then
-        self.posNote:SetText("Custom position (dragged). Pick a side or Reset position to attach it again.")
-    elseif b.unlocked then
-        self.posNote:SetText("Unlocked: open your bank and drag the panel where you want it.\n" .. hostLine)
-    else
-        self.posNote:SetText(hostLine)
-    end
 end
 
 ---------------------------------------------------------------------------
@@ -1105,6 +1041,7 @@ local PANELS = {
     { "Rules", rulesPanel },
     { "Action Bars", barsPanel },
     { "Armory Bar", ns.ArmoryBar.OptionsPanel },
+    { "Bank", ns.BankPanel.OptionsPanel },
     { "Options", optionsPanel },
 }
 

@@ -20,5 +20,5 @@ ItemSets.lua
 Conditions.lua
 Rules.lua
 ArmoryBar.lua
-UI.lua
 BankPanel.lua
+UI.lua

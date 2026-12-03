@@ -8,7 +8,7 @@ ns.name = ADDON_NAME
 ns.version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON_NAME, "Version") or "dev"
 
 local ACCOUNT_DEFAULTS = {
-    dbVersion = 2,
+    dbVersion = 3,
     options = {
         rulesEnabled = true,        -- run the conditional auto-equip engine
         restorePrevious = true,     -- when no rule matches any more, re-equip what was worn before
@@ -20,7 +20,7 @@ local ACCOUNT_DEFAULTS = {
         charButton = true,          -- TrepArmory button on the character sheet
         bankPanel = {
             enabled = true,         -- show the panel beside the bank window
-            side = "RIGHT",         -- RIGHT, LEFT, TOP or BOTTOM of the bank window
+            side = "RIGHTTOP",      -- see BankPanel.POSITIONS (side + end of that side)
             unlocked = false,       -- draggable
             custom = nil,           -- { point, relativePoint, x, y } once dragged
         },
@@ -180,7 +180,13 @@ ns:On("ADDON_LOADED", function(_, name)
     if (TrepArmoryDB.dbVersion or 1) < 2 and TrepArmoryDB.options and TrepArmoryDB.options.theme == "default" then
         TrepArmoryDB.options.theme = nil
     end
-    if TrepArmoryDB.dbVersion then TrepArmoryDB.dbVersion = math.max(TrepArmoryDB.dbVersion, 2) end
+    -- v2 stored the bank panel side as RIGHT / LEFT / TOP / BOTTOM, meaning that
+    -- side's top or left end. v3 has 12 positions where RIGHT etc. mean "center".
+    local bp = TrepArmoryDB.options and TrepArmoryDB.options.bankPanel
+    if (TrepArmoryDB.dbVersion or 1) < 3 and bp and bp.side then
+        bp.side = ({ RIGHT = "RIGHTTOP", LEFT = "LEFTTOP", TOP = "TOPLEFT", BOTTOM = "BOTTOMLEFT" })[bp.side] or bp.side
+    end
+    if TrepArmoryDB.dbVersion then TrepArmoryDB.dbVersion = math.max(TrepArmoryDB.dbVersion, 3) end
     applyDefaults(TrepArmoryDB, ACCOUNT_DEFAULTS)
     applyDefaults(TrepArmoryCharDB, CHAR_DEFAULTS)
     ns.db = TrepArmoryDB

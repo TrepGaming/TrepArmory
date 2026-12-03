@@ -381,7 +381,7 @@ C_EquipmentSet = {
 ---------------------------------------------------------------------------
 -- Load the addon, with v0.1-style saved data to migrate
 ---------------------------------------------------------------------------
-TrepArmoryDB = { options = { theme = "ellesmere" } }
+TrepArmoryDB = { options = { theme = "ellesmere", bankPanel = { side = "RIGHT" } } }   -- an old (v1/v2) profile
 TrepArmoryCharDB = {
     links = { [99] = { name = "Old Set", loadBars = true,
         bars = { slots = { [1] = { t = "spell", id = 200, name = "Frost Nova" } }, savedAt = 1 } } },
@@ -389,7 +389,7 @@ TrepArmoryCharDB = {
 
 local ns = {}
 for _, file in ipairs({ "Core.lua", "Skin.lua", "Widgets.lua", "Sets.lua", "Bars.lua", "Bank.lua", "ItemSets.lua",
-    "Conditions.lua", "Rules.lua", "ArmoryBar.lua", "UI.lua", "BankPanel.lua" }) do
+    "Conditions.lua", "Rules.lua", "ArmoryBar.lua", "BankPanel.lua", "UI.lua" }) do
     local chunk = assert(loadfile(file))
     chunk("TrepArmory", ns)
 end
@@ -655,12 +655,22 @@ check(panel._point[1] == "TOPLEFT" and panel._point[2] == BankFrame and panel._p
     "default: attached to the right side of the bank window")
 
 local bpo = ns.db.options.bankPanel
-for side, want in pairs({ LEFT = { "TOPRIGHT", "TOPLEFT" }, TOP = { "BOTTOMLEFT", "TOPLEFT" },
-                          BOTTOM = { "TOPLEFT", "BOTTOMLEFT" }, RIGHT = { "TOPLEFT", "TOPRIGHT" } }) do
-    bpo.side = side; ns:Fire("BANKPANEL_CHANGED")
-    check(panel._point[1] == want[1] and panel._point[3] == want[2], "side " .. side .. " anchors correctly")
+check(bpo.side == "RIGHTTOP", "old 'RIGHT' setting migrated to Right Top (not Right Center)")
+local expected = {
+    TOPLEFT = { "BOTTOMLEFT", "TOPLEFT" }, TOP = { "BOTTOM", "TOP" }, TOPRIGHT = { "BOTTOMRIGHT", "TOPRIGHT" },
+    BOTTOMLEFT = { "TOPLEFT", "BOTTOMLEFT" }, BOTTOM = { "TOP", "BOTTOM" }, BOTTOMRIGHT = { "TOPRIGHT", "BOTTOMRIGHT" },
+    LEFTTOP = { "TOPRIGHT", "TOPLEFT" }, LEFT = { "RIGHT", "LEFT" }, LEFTBOTTOM = { "BOTTOMRIGHT", "BOTTOMLEFT" },
+    RIGHTTOP = { "TOPLEFT", "TOPRIGHT" }, RIGHT = { "LEFT", "RIGHT" }, RIGHTBOTTOM = { "BOTTOMLEFT", "BOTTOMRIGHT" },
+}
+local nPositions = 0
+for _, pos in ipairs(ns.BankPanel.POSITIONS) do if pos then nPositions = nPositions + 1 end end
+check(nPositions == 12, "12 positions offered")
+for key, want in pairs(expected) do
+    bpo.side = key; ns:Fire("BANKPANEL_CHANGED")
+    check(panel._point[1] == want[1] and panel._point[2] == BankFrame and panel._point[3] == want[2],
+        "position " .. key .. " anchors " .. want[1] .. " to the bank window's " .. want[2])
 end
-
+bpo.side = "RIGHTTOP"; ns:Fire("BANKPANEL_CHANGED")
 check(not panel._movable, "locked by default")
 bpo.unlocked = true; ns:Fire("BANKPANEL_CHANGED")
 check(panel._movable, "unlock makes it movable")
@@ -693,9 +703,9 @@ bagBank:Show()
 ns:Fire("BANKPANEL_CHANGED")
 check(panel._point[2] == bagBank and ns.BankPanel.hostName == "Baganator_SingleViewBankViewFrameblizzard",
     "attaches to a bag addon's bank window (not a guild bank, not a small button)")
-bpo.side = "LEFT"; ns:Fire("BANKPANEL_CHANGED")
-check(panel._point[2] == bagBank and panel._point[1] == "TOPRIGHT", "side choice applies to the bag addon's window")
-bpo.side = "RIGHT"
+bpo.side = "LEFTTOP"; ns:Fire("BANKPANEL_CHANGED")
+check(panel._point[2] == bagBank and panel._point[1] == "TOPRIGHT", "position choice applies to the bag addon's window")
+bpo.side = "RIGHTTOP"
 local bigger = CreateFrame("Frame", "OtherBankWindow", UIParent); bigger:SetSize(900, 700); bigger:Show()
 ns:Fire("BANKPANEL_CHANGED")
 check(panel._point[2] == bigger, "largest bank-named window wins")
@@ -937,25 +947,25 @@ runMover()
 SlashCmdList.TREPARMORY("status")
 SlashCmdList.TREPARMORY("bogus")
 SlashCmdList.TREPARMORY("")          -- builds + shows the window
-for i = 1, 6 do ns.UI:ShowPanel(i) end
+for i = 1, 7 do ns.UI:ShowPanel(i) end
 local tabTexts = {}
 for _, e in ipairs(frameLog) do
     if e.kind == "Button" and skinnedWith("Tab", e.frame) then table.insert(tabTexts, e.frame._text or "?") end
 end
-check(table.concat(tabTexts, "|") == "Sets|Trinket / Weapon Sets|Rules|Action Bars|Armory Bar|Options",
-    "tabs: Sets, Trinket / Weapon Sets, Rules, Action Bars, Armory Bar, Options")
+check(table.concat(tabTexts, "|") == "Sets|Trinket / Weapon Sets|Rules|Action Bars|Armory Bar|Bank|Options",
+    "tabs: Sets, Trinket / Weapon Sets, Rules, Action Bars, Armory Bar, Bank, Options")
 local plainTabs = 0
 for _, e in ipairs(frameLog) do
     if e.kind == "Button" and e.template == nil and skinnedWith("Tab", e.frame) then plainTabs = plainTabs + 1 end
 end
-check(plainTabs == 6, "with the EllesmereUI theme, tabs are plain buttons (no repainting template)")
+check(plainTabs == 7, "with the EllesmereUI theme, tabs are plain buttons (no repainting template)")
 ns:Fire("RULES_CHANGED"); ns:Fire("BARS_CHANGED"); ns:Fire("BANK_STATE_CHANGED")
 check(TrepArmoryFrame ~= nil, "window built and all four tabs refresh")
 
 -- EllesmereUI theme (requested in saved options before load)
 check(skinnedWith("Shell", TrepArmoryFrame), "main window gets EllesmereUI's Shell")
 check(skinnedWith("Shell", TrepArmoryBankPanel), "bank panel gets EllesmereUI's Shell")
-check(skinCount("Button") > 10 and skinCount("Dropdown") > 5 and skinCount("Tab") == 6,
+check(skinCount("Button") > 10 and skinCount("Dropdown") > 5 and skinCount("Tab") == 7,
     "buttons, dropdowns and tabs skinned")
 check(skinCount("SetTabSelection") > 0, "tab selection driven through SetTabSelection")
 local beforeCount = #skinCalls

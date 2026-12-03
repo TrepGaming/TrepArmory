@@ -1,8 +1,9 @@
 -- TrepArmory: BankPanel
 -- A small panel that opens beside the bank window, listing your Equipment
--- Manager sets with To Bank / To Bags buttons. It attaches to the right side
--- by default; Options lets you pick any side, or unlock it and drag it to a
--- custom position (remembered).
+-- Manager sets with Equip / To Bank / To Bags buttons. It attaches to the bank
+-- window's right side, top corner, by default; the Bank tab offers 12
+-- positions (each side's two corners and center), or unlock it and drag it to
+-- a custom position (remembered).
 --
 -- It attaches to whichever bank window is showing: EllesmereUI Bags'
 -- EUI_BankFrame or Blizzard's BankFrame by name, otherwise any bag addon's bank
@@ -59,12 +60,35 @@ end
 ---------------------------------------------------------------------------
 -- Positioning
 ---------------------------------------------------------------------------
-local ANCHORS = {   -- side = { panel point, host point, x, y }
-    RIGHT  = { "TOPLEFT",     "TOPRIGHT",    GAP, 0 },
-    LEFT   = { "TOPRIGHT",    "TOPLEFT",    -GAP, 0 },
-    TOP    = { "BOTTOMLEFT",  "TOPLEFT",     0,  GAP },
-    BOTTOM = { "TOPLEFT",     "BOTTOMLEFT",  0, -GAP },
+-- Where the panel sits relative to the bank window. Each entry:
+-- key, label, panel point, bank window point, x, y.
+BankPanel.POSITIONS = {
+    { "TOPLEFT",      "Top Left",      "BOTTOMLEFT",  "TOPLEFT",      0,    GAP },
+    { "TOP",          "Top Center",    "BOTTOM",      "TOP",          0,    GAP },
+    { "TOPRIGHT",     "Top Right",     "BOTTOMRIGHT", "TOPRIGHT",     0,    GAP },
+    false,
+    { "BOTTOMLEFT",   "Bottom Left",   "TOPLEFT",     "BOTTOMLEFT",   0,   -GAP },
+    { "BOTTOM",       "Bottom Center", "TOP",         "BOTTOM",       0,   -GAP },
+    { "BOTTOMRIGHT",  "Bottom Right",  "TOPRIGHT",    "BOTTOMRIGHT",  0,   -GAP },
+    false,
+    { "LEFTTOP",      "Left Top",      "TOPRIGHT",    "TOPLEFT",     -GAP,  0 },
+    { "LEFT",         "Left Center",   "RIGHT",       "LEFT",        -GAP,  0 },
+    { "LEFTBOTTOM",   "Left Bottom",   "BOTTOMRIGHT", "BOTTOMLEFT",  -GAP,  0 },
+    false,
+    { "RIGHTTOP",     "Right Top",     "TOPLEFT",     "TOPRIGHT",     GAP,  0 },
+    { "RIGHT",        "Right Center",  "LEFT",        "RIGHT",        GAP,  0 },
+    { "RIGHTBOTTOM",  "Right Bottom",  "BOTTOMLEFT",  "BOTTOMRIGHT",  GAP,  0 },
 }
+local BY_KEY = {}
+for _, p in ipairs(BankPanel.POSITIONS) do if p then BY_KEY[p[1]] = p end end
+function BankPanel:PositionKey()
+    local side = opts().side
+    return BY_KEY[side] and side or "RIGHTTOP"
+end
+
+function BankPanel:PositionLabel(key)
+    return (BY_KEY[key] or BY_KEY.RIGHTTOP)[2]
+end
 
 function BankPanel:Place()
     if not panel then return end
@@ -75,8 +99,8 @@ function BankPanel:Place()
         local c = o.custom
         panel:SetPoint(c[1], UIParent, c[2], c[3], c[4])
     elseif host then
-        local a = ANCHORS[o.side] or ANCHORS.RIGHT
-        panel:SetPoint(a[1], host, a[2], a[3], a[4])
+        local a = BY_KEY[self:PositionKey()]
+        panel:SetPoint(a[3], host, a[4], a[5], a[6])
         -- Follow the bank window if its addon moves or resizes it after opening.
         if not host.trepArmoryHooked then
             host.trepArmoryHooked = true
@@ -237,3 +261,92 @@ end)
 for _, msg in ipairs({ "SETS_CHANGED", "BANK_JOB_CHANGED" }) do
     ns:RegisterCallback(msg, function() BankPanel:Refresh() end)
 end
+
+---------------------------------------------------------------------------
+-- Bank tab (settings)
+---------------------------------------------------------------------------
+local optionsPanel = {}
+BankPanel.OptionsPanel = optionsPanel
+
+function optionsPanel:Build(parent)
+    local p = CreateFrame("Frame", nil, parent)
+    p:SetAllPoints()
+    self.frame = p
+    local changed = function() ns:Fire("BANKPANEL_CHANGED"); self:Refresh() end
+
+    local head = W.Label(p, "Bank panel", "GameFontNormal")
+    head:SetPoint("TOPLEFT", 14, -10)
+    local intro = W.Label(p, "Opens beside your bank window with Equip, To Bank and To Bags for each set.",
+        "GameFontDisableSmall")
+    intro:SetPoint("TOPLEFT", 14, -28)
+    intro:SetWidth(620)
+
+    self.enabled = W.Check(p, "Show the panel when the bank opens", function(v)
+        opts().enabled = v and true or false; changed()
+    end)
+    self.enabled:SetPoint("TOPLEFT", 14, -50)
+
+    local posLabel = W.Label(p, "Position", "GameFontHighlightSmall")
+    posLabel:SetPoint("TOPLEFT", 20, -88)
+    self.position = W.Dropdown(p, 160, "Right Top", function(_, root)
+        for _, pos in ipairs(BankPanel.POSITIONS) do
+            if pos then
+                root:CreateRadio(pos[2],
+                    function(key) return opts().custom == nil and BankPanel:PositionKey() == key end,
+                    function(key)
+                        opts().side = key
+                        opts().custom = nil   -- picking a position snaps back from a dragged one
+                        changed()
+                    end,
+                    pos[1])
+            else
+                root:CreateDivider()
+            end
+        end
+    end)
+    self.position:SetPoint("LEFT", posLabel, "RIGHT", 12, 0)
+    local posHint = W.Label(p, "Relative to the bank window: which side, then which end of that side.",
+        "GameFontDisableSmall")
+    posHint:SetPoint("TOPLEFT", posLabel, "BOTTOMLEFT", 0, -12)
+
+    self.unlock = W.Check(p, "Unlock (drag the panel anywhere)", function(v)
+        opts().unlocked = v and true or false; changed()
+    end)
+    self.unlock:SetPoint("TOPLEFT", 14, -136)
+    self.reset = W.Button(p, "Reset position", 110, function() opts().custom = nil; changed() end)
+    self.reset:SetPoint("TOPLEFT", 20, -166)
+    self.note = W.Label(p, "", "GameFontDisableSmall")
+    self.note:SetPoint("TOPLEFT", self.reset, "BOTTOMLEFT", 0, -10)
+    self.note:SetWidth(600)
+
+    local paneHead = W.Label(p, "Character pane", "GameFontNormal")
+    paneHead:SetPoint("TOPLEFT", 14, -250)
+    self.paneButtons = W.Check(p, "To Bank / From Bank under the Equipment Manager while the bank is open",
+        function(v)
+            ns.db.options.paneButtons = v and true or false
+            ns:Fire("CHARPANE_CHANGED")
+        end)
+    self.paneButtons:SetPoint("TOPLEFT", 14, -272)
+end
+
+function optionsPanel:Refresh()
+    if not self.frame then return end
+    local o = opts()
+    self.enabled:SetChecked(o.enabled)
+    self.position:GenerateMenu()
+    self.position:SetDefaultText(o.custom and "Custom (dragged)" or BankPanel:PositionLabel(BankPanel:PositionKey()))
+    self.unlock:SetChecked(o.unlocked)
+    self.reset:SetEnabled(o.custom ~= nil)
+    self.paneButtons:SetChecked(ns.db.options.paneButtons)
+    local hostLine = BankPanel.hostName and ("Last attached to: " .. BankPanel.hostName)
+        or "No bank window detected yet (open your bank)."
+    if o.custom then
+        self.note:SetText("Custom position (dragged). Pick a position or Reset position to attach it again.\n" .. hostLine)
+    elseif o.unlocked then
+        self.note:SetText("Unlocked: open your bank and drag the panel where you want it.\n" .. hostLine)
+    else
+        self.note:SetText(hostLine)
+    end
+end
+
+ns:RegisterCallback("BANKPANEL_CHANGED", function() optionsPanel:Refresh() end)
