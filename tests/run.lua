@@ -92,7 +92,8 @@ function CreateFrame(kind, name, parent, template)
     rawset(f, "GetFrameLevel", function() return 5 end)
     rawset(f, "GetFrameStrata", function() return "MEDIUM" end)
     rawset(f, "GetCenter", function() return MOCK.cx, MOCK.cy end)
-    rawset(f, "GetRight", function() return 600 end)
+    rawset(f, "GetRight", function(self) return rawget(self, "_right") or 600 end)
+    rawset(f, "GetLeft", function(self) return rawget(self, "_left") or 100 end)
     rawset(f, "GetBottom", function(self) return self._bottom end)
     rawset(f, "GetEffectiveScale", function() return 1 end)
     rawset(f, "IsMouseOver", function() return false end)
@@ -144,9 +145,15 @@ rawset(GameTooltip, "ClearAllPoints", function() end)
 rawset(GameTooltip, "Show", function(self) self._shown = true end)
 rawset(GameTooltip, "SetOwner", function(self, owner, anchor) self._owner, self._anchor = owner, anchor end)
 rawset(GameTooltip, "GetOwner", function(self) return self._owner end)
+rawset(GameTooltip, "GetEffectiveScale", function() return 1 end)
+rawset(GameTooltip, "GetLeft", function(self) return rawget(self, "_left") or 0 end)
+rawset(GameTooltip, "GetRight", function(self) return rawget(self, "_right") or 300 end)
 local function shoppingTip()
     local t = proxy()
-    rawset(t, "IsShown", function() return true end)
+    rawset(t, "IsShown", function(self) return rawget(self, "_hidden") ~= true end)
+    rawset(t, "Hide", function(self) self._hidden = true end)
+    rawset(t, "GetWidth", function() return 300 end)
+    rawset(t, "GetEffectiveScale", function() return 1 end)
     rawset(t, "ClearAllPoints", function(self) self._point = nil end)
     rawset(t, "SetPoint", function(self, ...) self._point = { ... } end)
     return t
@@ -1175,34 +1182,58 @@ check(GameTooltip._point[1]:find("LEFT") and GameTooltip._point[3]:find("RIGHT")
 EB._scripts.OnEnter(EB)
 check(GameTooltip._anchor == "ANCHOR_RIGHT", "vertical bar on the left half: tooltips to the right")
 
--- Lists, tooltips and comparisons open towards the middle of the screen, in all four quarters.
+-- Lists and tooltips open to the right (reading direction) unless there's no room; up or down by screen half.
 local fl, tips = TrepArmoryBarFlyout, GameTooltip.shoppingTooltips
 local function hoverSlot()
+    tips[1]._hidden, tips[2]._hidden = nil, nil
     TrepArmoryBarSlot14._scripts.OnEnter(TrepArmoryBarSlot14)
     return fl._point, GameTooltip._point, tips[1]._point, tips[2]._point
 end
 local cases = {
-    -- orientation, centre x, centre y, list point, list's point on the button, tooltip point, tooltip's point on the list
-    { "vertical", 1200, 200, "BOTTOMRIGHT", "BOTTOMLEFT", "BOTTOMRIGHT", "BOTTOMLEFT", "right half, lower: left and up" },
-    { "vertical", 300, 600, "TOPLEFT", "TOPRIGHT", "TOPLEFT", "TOPRIGHT", "left half, upper: right and down" },
-    { "vertical", 1200, 600, "TOPRIGHT", "TOPLEFT", "TOPRIGHT", "TOPLEFT", "right half, upper: left and down" },
-    { "horizontal", 1200, 200, "BOTTOMRIGHT", "TOPRIGHT", "BOTTOMRIGHT", "BOTTOMLEFT", "right half, lower: above, runs left" },
-    { "horizontal", 300, 600, "TOPLEFT", "BOTTOMLEFT", "TOPLEFT", "TOPRIGHT", "left half, upper: below, runs right" },
+    -- orientation, centre x, centre y, list point, list's point on the button, tooltip point, its point on the list
+    { "vertical", 900, 200, "BOTTOMLEFT", "BOTTOMRIGHT", "BOTTOMLEFT", "BOTTOMRIGHT", "near the centre, lower: right and up" },
+    { "vertical", 300, 600, "TOPLEFT", "TOPRIGHT", "TOPLEFT", "TOPRIGHT", "left side, upper: right and down" },
+    { "vertical", 1400, 600, "TOPRIGHT", "TOPLEFT", "TOPRIGHT", "TOPLEFT", "near the right edge, upper: left and down" },
+    { "horizontal", 900, 200, "BOTTOMLEFT", "TOPLEFT", "BOTTOMLEFT", "BOTTOMRIGHT", "near the centre, lower: above, runs right" },
+    { "horizontal", 1450, 600, "TOPRIGHT", "BOTTOMRIGHT", "TOPRIGHT", "TOPLEFT", "near the right edge, upper: below, runs left" },
 }
+GameTooltip._left, GameTooltip._right = 300, 600   -- room for the comparisons on the right
 for _, c in ipairs(cases) do
     o.orientation = c[1]; ns:Fire("ARMORYBAR_CHANGED")
     MOCK.cx, MOCK.cy = c[2], c[3]
+    if not c[6]:find("LEFT") then GameTooltip._left, GameTooltip._right = 1000, 1200 end   -- room on the left
     local lp, tp, s1, s2 = hoverSlot()
     check(lp[1] == c[4] and lp[2] == TrepArmoryBarSlot14 and lp[3] == c[5], c[1] .. " bar, " .. c[8] .. ": list")
     check(tp[1] == c[6] and tp[2] == fl and tp[3] == c[7], c[1] .. " bar, " .. c[8] .. ": tooltip beside the list")
-    local outward = c[6]:find("RIGHT") and "LEFT" or "RIGHT"   -- which side of the tooltip the comparisons go
+    local outward = c[6]:find("LEFT") and "RIGHT" or "LEFT"
     check(s1[2] == GameTooltip and s1[3]:find(outward) and s2[2] == tips[1] and s2[3]:find(outward),
-        c[1] .. " bar, " .. c[8] .. ": comparison tooltips chain outwards, not back over the list")
+        c[1] .. " bar, " .. c[8] .. ": comparison tooltips follow on the same side")
+    GameTooltip._left, GameTooltip._right = 300, 600
 end
-MOCK.cx, MOCK.cy = 1200, 600
+-- comparisons that don't fit on the right go on the far side of the bar, not over the list
+o.orientation = "vertical"; ns:Fire("ARMORYBAR_CHANGED")
+MOCK.cx, MOCK.cy = 900, 200
+GameTooltip._left, GameTooltip._right = 1100, 1400
+TrepArmoryBar._left, fl._left = 880, 930
+local _, _, s1, s2 = hoverSlot()
+check(s1[1] == "BOTTOMRIGHT" and s1[2] == TrepArmoryBar and s1[3] == "BOTTOMLEFT" and s2[2] == tips[1],
+    "no room on the right: comparisons go left of the bar, clear of the list")
+-- "Equipped" comparison tooltips can be turned off
+ns.UI:Open("settings", "armorybar")
+ns.ArmoryBar.OptionsPanel.compare._scripts.OnClick(ns.ArmoryBar.OptionsPanel.compare)
+check(o.compareTooltips == false, "setting turns comparison tooltips off")
+hoverSlot()
+check(tips[1]._hidden and tips[2]._hidden, "with it off, comparison tooltips beside a list are hidden")
+o.compareTooltips = true
+-- the bar's own button tooltips: right when there's room
+MOCK.cx, MOCK.cy = 900, 600
 EB._scripts.OnEnter(EB)
-check(GameTooltip._anchor == "ANCHOR_BOTTOMLEFT", "button tooltips follow the same rule (right half, upper: ANCHOR_BOTTOMLEFT)")
+check(GameTooltip._anchor == "ANCHOR_BOTTOMRIGHT", "button tooltips: right when there's room (upper half: below)")
+MOCK.cx = 1500
+EB._scripts.OnEnter(EB)
+check(GameTooltip._anchor == "ANCHOR_BOTTOMLEFT", "button tooltips: left near the right edge")
 MOCK.cx, MOCK.cy = 500, 200
+GameTooltip._left, GameTooltip._right = nil, nil
 o.orientation = "vertical"; ns:Fire("ARMORYBAR_CHANGED")
 
 o.perLine = 3; ns:Fire("ARMORYBAR_CHANGED")

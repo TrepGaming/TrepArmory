@@ -122,17 +122,24 @@ function Bar:GetCandidates(invSlot) return ns.Gear:Candidates(invSlot) end
 function Bar:Equip(entry, invSlot) ns.Gear:EquipEntry(entry, invSlot) end
 
 ---------------------------------------------------------------------------
--- Where things open. Everything opens towards the middle of the screen:
---   left or right: on the right half of the screen lists and tooltips go left,
---                  on the left half they go right;
---   up or down:    in the lower half they grow upwards, in the upper half downwards.
+-- Where things open.
+--   left or right: to the right (reading direction), unless there isn't room for
+--                  the list and its tooltip between the bar and the right edge of
+--                  the screen; then to the left.
+--   up or down:    in the lower half of the screen lists grow upwards, in the
+--                  upper half downwards.
 -- A vertical bar's lists open beside it; a horizontal bar's above or below it.
--- Tooltips go further out than the list, never back over it or the bar, and so
--- do the item comparison tooltips.
+-- Tooltips go further out than the list, never back over it or the bar. The item
+-- comparison ("Equipped") tooltips follow on the same side when they fit, and
+-- otherwise go on the far side of the bar, so they never cover the list either.
 ---------------------------------------------------------------------------
+local TOOLTIP_ROOM = 340   -- screen pixels kept free for a tooltip
+
+local function screenScale(f) return (f:GetEffectiveScale() or 1) / (UIParent:GetEffectiveScale() or 1) end
+
 local function screenPos()
     local x, y = bar:GetCenter()
-    local s = (bar:GetEffectiveScale() or 1) / (UIParent:GetEffectiveScale() or 1)
+    local s = screenScale(bar)
     return (x or 0) * s, (y or 0) * s
 end
 
@@ -142,17 +149,19 @@ local function opensUp()
     return y < (UIParent:GetHeight() / 2)
 end
 
--- Right half of the screen: lists and tooltips open to the left.
+-- Right, unless the list plus a tooltip wouldn't fit to the right of the bar.
 local function opensRight()
     local x = screenPos()
-    return x <= (UIParent:GetWidth() / 2)
+    local need = (bar:GetWidth() or 0) / 2 * screenScale(bar) + FLYOUT_WIDTH * screenScale(bar) + TOOLTIP_ROOM
+    return x + need <= UIParent:GetWidth()
 end
 Bar.OpensUp, Bar.OpensRight = opensUp, opensRight
 
 -- Tooltip anchor for the bar's own buttons (settings, addon buttons).
 function Bar:TooltipAnchor()
-    local right, up = opensRight(), opensUp()
-    if up then return right and "ANCHOR_RIGHT" or "ANCHOR_LEFT" end
+    local x = screenPos()
+    local right = x + (bar:GetWidth() or 0) / 2 * screenScale(bar) + TOOLTIP_ROOM <= UIParent:GetWidth()
+    if opensUp() then return right and "ANCHOR_RIGHT" or "ANCHOR_LEFT" end
     return right and "ANCHOR_BOTTOMRIGHT" or "ANCHOR_BOTTOMLEFT"
 end
 
@@ -164,26 +173,58 @@ local function hideFlyout()
     GameTooltip_Hide()
 end
 
+local function compareWanted() return opts().compareTooltips ~= false end
+
+-- Left and right edges of a frame in UIParent coordinates.
+local function edges(f)
+    local s = screenScale(f)
+    return (f:GetLeft() or 0) * s, (f:GetRight() or 0) * s
+end
+
 -- The game puts the item comparison tooltips on whichever side of the tooltip has
--- more room, which can be back over the list. Chain them outwards instead.
+-- more room, which can be back over the list. Place them ourselves (or hide them
+-- when they're turned off in Settings).
 local function anchorComparisons()
     if not (flyout and flyout:IsShown()) then return end
     if GameTooltip.GetOwner and GameTooltip:GetOwner() ~= flyout then return end
     local tips = GameTooltip.shoppingTooltips
     if type(tips) ~= "table" then return end
-    local toRight, vPoint = flyout.toRight, flyout.vPoint
-    local prev = GameTooltip
+    local shown, width = {}, 0
     for i = 1, 2 do
         local t = tips[i]
         if t and t:IsShown() then
-            t:ClearAllPoints()
-            if toRight then
-                t:SetPoint(vPoint .. "LEFT", prev, vPoint .. "RIGHT", 0, 0)
+            if compareWanted() then
+                shown[#shown + 1] = t
+                width = width + (t:GetWidth() or 0) * screenScale(t)
             else
-                t:SetPoint(vPoint .. "RIGHT", prev, vPoint .. "LEFT", 0, 0)
+                t:Hide()
             end
-            prev = t
         end
+    end
+    if #shown == 0 then return end
+
+    local toRight, v = flyout.toRight, flyout.vPoint
+    local _, tipRight = edges(GameTooltip)
+    local tipLeft = edges(GameTooltip)
+    local sameSide
+    if toRight then sameSide = tipRight + width <= UIParent:GetWidth() else sameSide = tipLeft - width >= 0 end
+    -- Same side: chain outwards from the tooltip. Otherwise: on the far side of the
+    -- bar and the list, whichever reaches further.
+    local goRight, prev = toRight, GameTooltip
+    if not sameSide then
+        goRight = not toRight
+        local barL, barR = edges(bar)
+        local flyL, flyR = edges(flyout)
+        if goRight then prev = (barR >= flyR) and bar or flyout else prev = (barL <= flyL) and bar or flyout end
+    end
+    for _, t in ipairs(shown) do
+        t:ClearAllPoints()
+        if goRight then
+            t:SetPoint(v .. "LEFT", prev, v .. "RIGHT", 0, 0)
+        else
+            t:SetPoint(v .. "RIGHT", prev, v .. "LEFT", 0, 0)
+        end
+        prev = t
     end
 end
 Bar.AnchorComparisons = anchorComparisons
@@ -204,7 +245,7 @@ local function placeTooltip(anchorRow, fill)
     end
     fill(GameTooltip)
     GameTooltip:Show()
-    if GameTooltip_ShowCompareItem then pcall(GameTooltip_ShowCompareItem, GameTooltip) end
+    if compareWanted() and GameTooltip_ShowCompareItem then pcall(GameTooltip_ShowCompareItem, GameTooltip) end
     anchorComparisons()
 end
 Bar.PlaceTooltip = placeTooltip
@@ -861,6 +902,8 @@ function panel:Build(parent)
     self.settingsBtn = check("Settings button (opens TrepArmory)", "settingsButton")
     self.offhand = check("Always show the off-hand slot", "alwaysOffhand",
         "Otherwise the off-hand button is hidden while you wield a two-handed weapon.")
+    self.compare = check("Show \"Equipped\" comparison tooltips", "compareTooltips",
+        "When you hover an item in an Armory Bar list, also show the items you're wearing next to its tooltip.")
 
     y = y - 6
     place(W.Header(p, "Layout"), 22)
@@ -963,6 +1006,7 @@ function panel:Refresh()
     self.locked:SetChecked(o.locked)
     self.offhand:SetChecked(o.alwaysOffhand)
     self.settingsBtn:SetChecked(o.settingsButton)
+    self.compare:SetChecked(o.compareTooltips ~= false)
     local vertical = Bar:IsVertical()
     self.horizontal:SetChecked(not vertical)
     self.vertical:SetChecked(vertical)
