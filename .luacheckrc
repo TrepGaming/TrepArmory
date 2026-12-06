@@ -18,5 +18,5 @@ read_globals = {
   "EQUIPMENT_SET_IGNORED_SLOT", "EQUIPMENT_SET_ITEM_MISSING", "IsInventoryItemLocked", "GetInventoryItemID",
   "PickupInventoryItem", "GetTime", "GetShapeshiftFormInfo", "GetNumShapeshiftForms",
   "StaticPopup_ShowGenericConfirmation", "GetInventoryItemsForSlot", "ITEM_QUALITY_COLORS", "GetInventoryItemTexture", "GetInventorySlotInfo", "GetInventoryItemQuality", "GetInventoryItemCooldown", "StaticPopup_Show", "OKAY", "ReloadUI", "EllesmereUI",
-  "IsShiftKeyDown", "Settings", "SettingsPanel", "HideUIPanel",
+  "IsShiftKeyDown", "Settings", "SettingsPanel", "HideUIPanel", "TooltipComparisonManager",
 }

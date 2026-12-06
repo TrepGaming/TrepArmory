@@ -1,6 +1,5 @@
 -- TrepArmory: UI
 -- The main window, laid out like TrepGathering's: a header with the version,
--- summary cards along the top (what you're wearing, rules, bank, Armory Bar),
 -- navigation on the left in sections, and one page at a time on the right:
 --   GEAR         Equipment sets, Trinket & weapon sets
 --   AUTOMATION   Rules
@@ -15,12 +14,11 @@ local _, ns = ...
 local UI = {}
 ns.UI = UI
 
-local WIDTH, HEIGHT = 860, 612
+local WIDTH, HEIGHT = 860, 562
 local NAV_W = 170
 local HEADER_H = 42
-local CARDS_H = 50
 local PAGE_W = WIDTH - 10 - NAV_W - 12 - 12          -- 656
-local PAGE_H = HEIGHT - HEADER_H - CARDS_H - 10      -- 510
+local PAGE_H = HEIGHT - HEADER_H - 10                -- 510
 local BODY_TOP = 46                                   -- below a page's title and hint
 local ICON = "Interface\\Icons\\INV_Chest_Plate16"
 
@@ -1101,7 +1099,7 @@ function settingsPanel:Refresh()
 end
 
 ---------------------------------------------------------------------------
--- Main window: header, summary cards, navigation
+-- Main window: header and navigation
 ---------------------------------------------------------------------------
 local PAGES = {   -- key, nav section, label, icon, panel
     { "sets", "gear", "Equipment sets", "Interface\\Icons\\INV_Chest_Plate16", setsPanel },
@@ -1122,148 +1120,6 @@ function UI:RestorePosition()
         frame:SetPoint(p[1], UIParent, p[2], p[3], p[4])
     else
         frame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
-    end
-end
-
----- summary cards --------------------------------------------------------
-local cards = {}
-
-local function card(parent, icon, onClick)
-    local c = W.Inset(parent)
-    c:SetHeight(CARDS_H - 6)
-    c.iconFrame = W.IconSlot(CreateFrame("Frame", nil, c), 30)
-    c.iconFrame:SetPoint("LEFT", 7, 0)
-    c.icon = c.iconFrame.icon
-    c.icon:SetTexture(icon)
-    c.name = Label(c, "", "GameFontNormal")
-    c.name:SetPoint("TOPLEFT", c.iconFrame, "TOPRIGHT", 8, 1)
-    c.name:SetPoint("RIGHT", c, "RIGHT", -64, 0)
-    c.name:SetWordWrap(false)
-    c.value = Label(c, "", "GameFontHighlight")
-    c.value:SetJustifyH("RIGHT")
-    c.value:SetPoint("TOPRIGHT", -10, -7)
-    c.sub = Label(c, "", "GameFontHighlightSmall")
-    c.sub:SetPoint("BOTTOMLEFT", c.iconFrame, "BOTTOMRIGHT", 8, 0)
-    c.sub:SetPoint("RIGHT", c, "RIGHT", -10, 0)
-    c.sub:SetWordWrap(false)
-    c.bar = CreateFrame("StatusBar", nil, c)
-    c.bar:SetHeight(7)
-    c.bar:SetPoint("BOTTOMLEFT", c.iconFrame, "BOTTOMRIGHT", 8, 2)
-    c.bar:SetPoint("RIGHT", c, "RIGHT", -10, 0)
-    c.bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
-    c.bar:SetStatusBarColor(0.95, 0.72, 0.1)
-    c.bar:SetMinMaxValues(0, 1)
-    local bg = c.bar:CreateTexture(nil, "BACKGROUND")
-    bg:SetAllPoints()
-    bg:SetColorTexture(0, 0, 0, 0.6)
-    c.bar:Hide()
-    c:EnableMouse(true)
-    c:SetScript("OnEnter", function(self)
-        if not self.tooltip then return end
-        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        self.tooltip(GameTooltip)
-        GameTooltip:Show()
-    end)
-    c:SetScript("OnLeave", GameTooltip_Hide)
-    c:SetScript("OnMouseUp", function() onClick() end)
-    return c
-end
-
--- Show the bar (fraction 0..1) or the second line of text.
-local function cardLine(c, text, fraction)
-    c.bar:SetShown(fraction ~= nil)
-    c.sub:SetShown(fraction == nil)
-    if fraction then c.bar:SetValue(fraction) else c.sub:SetText(text or "") end
-end
-
-local function activeRuleNames()
-    local names = {}
-    for _, rule in ipairs(ns.Rules:All()) do
-        if ns.Rules:IsActive(rule.id) then names[#names + 1] = rule.name end
-    end
-    return names
-end
-
-local function refreshCards()
-    if not cards.wearing then return end
-    -- What you're wearing
-    local c = cards.wearing
-    local setID = ns.Sets:GetEquippedID()
-    if setID then
-        local name, icon = C_EquipmentSet.GetEquipmentSetInfo(setID)
-        local s = ns.Bank:Summarize(setID)
-        local total = s.worn + s.bags + s.bank + s.missing
-        c.icon:SetTexture(icon or ICON)
-        c.name:SetText(name or "?")
-        c.value:SetText(("%d %s/ %d|r"):format(s.worn, C.muted, total))
-        cardLine(c, nil, total > 0 and s.worn / total or 0)
-        c.tooltip = function(tt)
-            tt:SetText(name or "?", 1, 0.82, 0)
-            tt:AddLine(("Worn %d  ·  Bags %d  ·  Bank %d"):format(s.worn, s.bags, s.bank), 1, 1, 1)
-            if s.missing > 0 then tt:AddLine(("%d missing"):format(s.missing), 1, 0.25, 0.25) end
-            tt:AddLine("Click: equipment sets", 0.6, 0.6, 0.6)
-        end
-    else
-        c.icon:SetTexture(ICON)
-        c.name:SetText("Wearing")
-        c.value:SetText("")
-        cardLine(c, C.muted .. "No complete set equipped|r")
-        c.tooltip = function(tt)
-            tt:SetText("Wearing", 1, 0.82, 0)
-            tt:AddLine("None of your Equipment Manager sets is fully equipped.", 1, 1, 1, true)
-            tt:AddLine("Click: equipment sets", 0.6, 0.6, 0.6)
-        end
-    end
-
-    -- Rules
-    c = cards.rules
-    local on = ns.db.options.rulesEnabled
-    local names = activeRuleNames()
-    c.name:SetText("Rules")
-    c.value:SetText(on and (C.good .. "On|r") or (C.warn .. "Paused|r"))
-    cardLine(c, #names > 0 and table.concat(names, ", ") or (C.muted .. ("%d rule%s, none active|r"):format(
-        #ns.Rules:All(), #ns.Rules:All() == 1 and "" or "s")))
-    c.tooltip = function(tt)
-        tt:SetText("Rules", 1, 0.82, 0)
-        tt:AddLine(on and "Automatic swaps are on." or "Automatic swaps are paused.", 1, 1, 1)
-        for _, n in ipairs(names) do tt:AddLine("Active: " .. n, 0.4, 1, 0.4) end
-        tt:AddLine("Click: rules", 0.6, 0.6, 0.6)
-    end
-
-    -- Bank
-    c = cards.bank
-    c.name:SetText("Bank")
-    local done, total, toBank = ns.Bank:Progress()
-    if done then
-        c.value:SetText(("%d / %d"):format(done, total))
-        cardLine(c, nil, total > 0 and done / total or 1)
-        c.tooltip = function(tt)
-            tt:SetText("Bank", 1, 0.82, 0)
-            tt:AddLine(toBank and "Moving items to the bank." or "Moving items to your bags.", 1, 1, 1)
-        end
-    else
-        c.value:SetText(ns.Bank.isOpen and (C.good .. "Open|r") or (C.muted .. "Closed|r"))
-        cardLine(c, ns.Bank.isOpen and "To Bank / From Bank on each set" or (C.muted .. "Open it to move sets|r"))
-        c.tooltip = function(tt)
-            tt:SetText("Bank", 1, 0.82, 0)
-            tt:AddLine("With your bank open, each set's To Bank and From Bank move its items. Items you're "
-                .. "wearing stay on.", 1, 1, 1, true)
-            tt:AddLine("Click: bank settings", 0.6, 0.6, 0.6)
-        end
-    end
-
-    -- Armory Bar
-    c = cards.bar
-    local o = ns.db.options.armoryBar
-    local n = 2 + #ns.ArmoryBar:VisibleSlots() + #ns.ArmoryBar:ExternalIDs() - (o.settingsButton and 0 or 1)
-    c.name:SetText("Armory Bar")
-    c.value:SetText(o.shown and (C.good .. "Shown|r") or (C.muted .. "Hidden|r"))
-    cardLine(c, ("%s · %s · %d buttons"):format(o.locked and "Locked" or "Unlocked",
-        ns.ArmoryBar:IsVertical() and "Vertical" or "Horizontal", n))
-    c.tooltip = function(tt)
-        tt:SetText("Armory Bar", 1, 0.82, 0)
-        tt:AddLine("Sets and slot buttons that stay on screen. /ta bar shows or hides it.", 1, 1, 1, true)
-        tt:AddLine("Click: Armory Bar settings", 0.6, 0.6, 0.6)
     end
 end
 
@@ -1375,29 +1231,9 @@ function UI:Build()
     end
     version:SetPoint("LEFT", title, "RIGHT", 8, -1)
 
-    -- Summary cards along the top
-    local strip = CreateFrame("Frame", nil, frame)
-    strip:SetPoint("TOPLEFT", 10, -HEADER_H)
-    strip:SetPoint("TOPRIGHT", -10, -HEADER_H)
-    strip:SetHeight(CARDS_H - 6)
-    local cardDefs = {
-        { "wearing", ICON, function() UI:ShowPage("sets") end },
-        { "rules", "Interface\\Icons\\INV_Misc_Note_01", function() UI:ShowPage("rules") end },
-        { "bank", "Interface\\Icons\\INV_Misc_Bag_10", function() UI:Open("settings", "bank") end },
-        { "bar", "Interface\\Icons\\INV_Misc_Gear_01", function() UI:Open("settings", "armorybar") end },
-    }
-    local gap = 8
-    local cardW = (WIDTH - 20 - gap * (#cardDefs - 1)) / #cardDefs
-    for i, def in ipairs(cardDefs) do
-        local c = card(strip, def[2], def[3])
-        c:SetWidth(cardW)
-        c:SetPoint("TOPLEFT", (i - 1) * (cardW + gap), 0)
-        cards[def[1]] = c
-    end
-
     -- Navigation and pages
     local nav = W.Inset(frame)
-    nav:SetPoint("TOPLEFT", 10, -(HEADER_H + CARDS_H))
+    nav:SetPoint("TOPLEFT", 10, -HEADER_H)
     nav:SetPoint("BOTTOMLEFT", 10, 10)
     nav:SetWidth(NAV_W)
     buildNav(nav)
@@ -1418,7 +1254,7 @@ function UI:Build()
         UI:ShowPage(UI.current or "sets")
     end)
 
-    -- Keep the live "true right now" readout and the cards current.
+    -- Keep the live "true right now" readout current.
     local elapsed = 0
     frame:SetScript("OnUpdate", function(_, dt)
         elapsed = elapsed + dt
@@ -1438,7 +1274,6 @@ function UI:ShowPage(key)
         navButtons[k].sel:SetShown(k == key)
     end
     PANEL_OF[key]:Refresh()
-    refreshCards()
     refreshBottomButtons()
 end
 
@@ -1459,8 +1294,7 @@ end
 function UI:Refresh()
     if frame and frame:IsShown() and self.current then
         PANEL_OF[self.current]:Refresh()
-        refreshCards()
-        refreshBottomButtons()
+            refreshBottomButtons()
     end
 end
 

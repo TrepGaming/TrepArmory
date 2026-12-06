@@ -13,7 +13,7 @@ Gear always lives in Blizzard's sets. TrepArmory stores only your rules and bar 
 
 | Where | What |
 |---|---|
-| `/ta`, the addon compartment button, the **TrepArmory button** under the character sheet's side tabs, or the gear on the Armory Bar | The TrepArmory window. Cards along the top show the set you're wearing, your rules, the bank and the Armory Bar (click one to jump to it). The navigation on the left has **Equipment sets** and **Trinket & weapon sets** (Gear), **Rules** (Automation), **Bar layouts** (Action bars) and **Settings** (Armory Bar, Bank and General tabs). It opens on **Equipment sets**: every Equipment Manager set with its items, and a colored strip under each item showing where it is (equipped, bags, bank, missing). |
+| `/ta`, the addon compartment button, the **TrepArmory button** under the character sheet's side tabs, or the gear on the Armory Bar | The TrepArmory window. The navigation on the left has **Equipment sets** and **Trinket & weapon sets** (Gear), **Rules** (Automation), **Bar layouts** (Action bars) and **Settings** (Armory Bar, Bank and General tabs). It opens on **Equipment sets**: every Equipment Manager set with its items, and a colored strip under each item showing where it is (equipped, bags, bank, missing). |
 | Armory Bar (always on screen) | Sets button + trinket and weapon slots; `/ta bar` shows/hides it, `/ta bar lock` / `unlock` |
 | Bank panel (opens with the bank) | Every set with **Equip** / **To Bank** / **To Bags** |
 | Character pane → Equipment Manager (bank open) | **To Bank** / **From Bank** under Blizzard's Equip / Save act on the selected set |
@@ -61,7 +61,7 @@ A small bar that stays on screen. It starts unlocked in the middle of the screen
 
 - **Settings button** (gear, on by default; can be turned off in Settings → Armory Bar): opens TrepArmory.
 - **Sets button (always there):** hover it to see your equipment sets as a list; click one to equip it.
-- **Slot buttons:** trinkets, main hand and off hand by default. Each shows what's equipped. Hover one to see a list of the other items in your bags that fit (and, for trinkets and rings, the one in the other slot), and click one to equip it. Tooltips open beside the list, not over it, with the usual comparison against what you're wearing. Clicking the slot button itself uses the item, the same as `/use 13`.
+- **Slot buttons:** trinkets, main hand and off hand by default. Each shows what's equipped. Hover one to see a list of the other items in your bags that fit (and, for trinkets and rings, the one in the other slot), and click one to equip it. The list opens towards the middle of the screen (left or right by which half of the screen the bar is on, up or down likewise), and its tooltips, including the comparison against what you're wearing, open further out the same way, never over the list. Clicking the slot button itself uses the item, the same as `/use 13`.
 - **Off hand** only shows while you aren't wielding a two-hander, unless *Always show the off-hand slot* is on.
 - In combat, weapons swap right away. Trinkets and armor go on as soon as combat ends, because the game doesn't allow those swaps mid-fight.
 

@@ -38,6 +38,8 @@ local function region()
     return r
 end
 
+local MOCK = { cx = 500, cy = 200 }   -- where frames say their centre is (UIParent is 1600 x 800)
+
 local eventFrames = {}
 local frameLog, uiChildren = {}, {}
 function CreateFrame(kind, name, parent, template)
@@ -89,7 +91,7 @@ function CreateFrame(kind, name, parent, template)
     rawset(f, "SetMovable", function(self, v) self._movable = v end)
     rawset(f, "GetFrameLevel", function() return 5 end)
     rawset(f, "GetFrameStrata", function() return "MEDIUM" end)
-    rawset(f, "GetCenter", function() return 500, 200 end)
+    rawset(f, "GetCenter", function() return MOCK.cx, MOCK.cy end)
     rawset(f, "GetRight", function() return 600 end)
     rawset(f, "GetBottom", function(self) return self._bottom end)
     rawset(f, "GetEffectiveScale", function() return 1 end)
@@ -141,6 +143,15 @@ rawset(GameTooltip, "SetPoint", function(self, ...) self._point = { ... } end)
 rawset(GameTooltip, "ClearAllPoints", function() end)
 rawset(GameTooltip, "Show", function(self) self._shown = true end)
 rawset(GameTooltip, "SetOwner", function(self, owner, anchor) self._owner, self._anchor = owner, anchor end)
+rawset(GameTooltip, "GetOwner", function(self) return self._owner end)
+local function shoppingTip()
+    local t = proxy()
+    rawset(t, "IsShown", function() return true end)
+    rawset(t, "ClearAllPoints", function(self) self._point = nil end)
+    rawset(t, "SetPoint", function(self, ...) self._point = { ... } end)
+    return t
+end
+GameTooltip.shoppingTooltips = { shoppingTip(), shoppingTip() }
 function GameTooltip_Hide() end
 function StaticPopup_ShowGenericConfirmation(_, cb) cb() end   -- auto-accept
 StaticPopupDialogs = {}; OKAY = "Okay"
@@ -1163,6 +1174,36 @@ check(TrepArmoryBarFlyout._point[3]:find("RIGHT") and TrepArmoryBarFlyout._point
 check(GameTooltip._point[1]:find("LEFT") and GameTooltip._point[3]:find("RIGHT"), "and its tooltip goes further out, not over the bar")
 EB._scripts.OnEnter(EB)
 check(GameTooltip._anchor == "ANCHOR_RIGHT", "vertical bar on the left half: tooltips to the right")
+
+-- Lists, tooltips and comparisons open towards the middle of the screen, in all four quarters.
+local fl, tips = TrepArmoryBarFlyout, GameTooltip.shoppingTooltips
+local function hoverSlot()
+    TrepArmoryBarSlot14._scripts.OnEnter(TrepArmoryBarSlot14)
+    return fl._point, GameTooltip._point, tips[1]._point, tips[2]._point
+end
+local cases = {
+    -- orientation, centre x, centre y, list point, list's point on the button, tooltip point, tooltip's point on the list
+    { "vertical", 1200, 200, "BOTTOMRIGHT", "BOTTOMLEFT", "BOTTOMRIGHT", "BOTTOMLEFT", "right half, lower: left and up" },
+    { "vertical", 300, 600, "TOPLEFT", "TOPRIGHT", "TOPLEFT", "TOPRIGHT", "left half, upper: right and down" },
+    { "vertical", 1200, 600, "TOPRIGHT", "TOPLEFT", "TOPRIGHT", "TOPLEFT", "right half, upper: left and down" },
+    { "horizontal", 1200, 200, "BOTTOMRIGHT", "TOPRIGHT", "BOTTOMRIGHT", "BOTTOMLEFT", "right half, lower: above, runs left" },
+    { "horizontal", 300, 600, "TOPLEFT", "BOTTOMLEFT", "TOPLEFT", "TOPRIGHT", "left half, upper: below, runs right" },
+}
+for _, c in ipairs(cases) do
+    o.orientation = c[1]; ns:Fire("ARMORYBAR_CHANGED")
+    MOCK.cx, MOCK.cy = c[2], c[3]
+    local lp, tp, s1, s2 = hoverSlot()
+    check(lp[1] == c[4] and lp[2] == TrepArmoryBarSlot14 and lp[3] == c[5], c[1] .. " bar, " .. c[8] .. ": list")
+    check(tp[1] == c[6] and tp[2] == fl and tp[3] == c[7], c[1] .. " bar, " .. c[8] .. ": tooltip beside the list")
+    local outward = c[6]:find("RIGHT") and "LEFT" or "RIGHT"   -- which side of the tooltip the comparisons go
+    check(s1[2] == GameTooltip and s1[3]:find(outward) and s2[2] == tips[1] and s2[3]:find(outward),
+        c[1] .. " bar, " .. c[8] .. ": comparison tooltips chain outwards, not back over the list")
+end
+MOCK.cx, MOCK.cy = 1200, 600
+EB._scripts.OnEnter(EB)
+check(GameTooltip._anchor == "ANCHOR_BOTTOMLEFT", "button tooltips follow the same rule (right half, upper: ANCHOR_BOTTOMLEFT)")
+MOCK.cx, MOCK.cy = 500, 200
+o.orientation = "vertical"; ns:Fire("ARMORYBAR_CHANGED")
 
 o.perLine = 3; ns:Fire("ARMORYBAR_CHANGED")
 local cols = math.ceil(n / 3)

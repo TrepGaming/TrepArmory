@@ -122,8 +122,13 @@ function Bar:GetCandidates(invSlot) return ns.Gear:Candidates(invSlot) end
 function Bar:Equip(entry, invSlot) ns.Gear:EquipEntry(entry, invSlot) end
 
 ---------------------------------------------------------------------------
--- Where things open: flyouts and tooltips go away from the screen edge the
--- bar is nearest to.
+-- Where things open. Everything opens towards the middle of the screen:
+--   left or right: on the right half of the screen lists and tooltips go left,
+--                  on the left half they go right;
+--   up or down:    in the lower half they grow upwards, in the upper half downwards.
+-- A vertical bar's lists open beside it; a horizontal bar's above or below it.
+-- Tooltips go further out than the list, never back over it or the bar, and so
+-- do the item comparison tooltips.
 ---------------------------------------------------------------------------
 local function screenPos()
     local x, y = bar:GetCenter()
@@ -132,21 +137,23 @@ local function screenPos()
 end
 
 -- Lower half of the screen: lists open upwards.
-local function flyoutUp()
+local function opensUp()
     local _, y = screenPos()
     return y < (UIParent:GetHeight() / 2)
 end
 
--- Vertical bar: lists open to the right, or to the left on the right half of the screen.
-local function sideOfBar()
+-- Right half of the screen: lists and tooltips open to the left.
+local function opensRight()
     local x = screenPos()
-    return x > (UIParent:GetWidth() / 2) and "LEFT" or "RIGHT"
+    return x <= (UIParent:GetWidth() / 2)
 end
+Bar.OpensUp, Bar.OpensRight = opensUp, opensRight
 
 -- Tooltip anchor for the bar's own buttons (settings, addon buttons).
 function Bar:TooltipAnchor()
-    if self:IsVertical() then return sideOfBar() == "LEFT" and "ANCHOR_LEFT" or "ANCHOR_RIGHT" end
-    return "ANCHOR_RIGHT"
+    local right, up = opensRight(), opensUp()
+    if up then return right and "ANCHOR_RIGHT" or "ANCHOR_LEFT" end
+    return right and "ANCHOR_BOTTOMRIGHT" or "ANCHOR_BOTTOMLEFT"
 end
 
 ---------------------------------------------------------------------------
@@ -157,20 +164,39 @@ local function hideFlyout()
     GameTooltip_Hide()
 end
 
--- Tooltips go beside the list, never over it: on the side away from the bar
--- for a vertical bar, otherwise to its right, or to its left when there isn't
--- room on the right. Item comparisons show like a bag tooltip.
+-- The game puts the item comparison tooltips on whichever side of the tooltip has
+-- more room, which can be back over the list. Chain them outwards instead.
+local function anchorComparisons()
+    if not (flyout and flyout:IsShown()) then return end
+    if GameTooltip.GetOwner and GameTooltip:GetOwner() ~= flyout then return end
+    local tips = GameTooltip.shoppingTooltips
+    if type(tips) ~= "table" then return end
+    local toRight, vPoint = flyout.toRight, flyout.vPoint
+    local prev = GameTooltip
+    for i = 1, 2 do
+        local t = tips[i]
+        if t and t:IsShown() then
+            t:ClearAllPoints()
+            if toRight then
+                t:SetPoint(vPoint .. "LEFT", prev, vPoint .. "RIGHT", 0, 0)
+            else
+                t:SetPoint(vPoint .. "RIGHT", prev, vPoint .. "LEFT", 0, 0)
+            end
+            prev = t
+        end
+    end
+end
+Bar.AnchorComparisons = anchorComparisons
+if type(TooltipComparisonManager) == "table" and TooltipComparisonManager.AnchorShoppingTooltips then
+    hooksecurefunc(TooltipComparisonManager, "AnchorShoppingTooltips", anchorComparisons)
+end
+
+-- A tooltip for the list (or one of its rows): beside the list on the side away
+-- from the bar, lined up with the end of the list nearest the bar.
 local function placeTooltip(anchorRow, fill)
     GameTooltip:SetOwner(flyout, "ANCHOR_NONE")
     GameTooltip:ClearAllPoints()
-    local toRight
-    if flyout.side then
-        toRight = flyout.side == "RIGHT"
-    else
-        local right = flyout:GetRight() or 0
-        toRight = right * flyout:GetEffectiveScale() + 320 < UIParent:GetWidth() * UIParent:GetEffectiveScale()
-    end
-    local vPoint = flyoutUp() and "BOTTOM" or "TOP"
+    local toRight, vPoint = flyout.toRight, flyout.vPoint
     if toRight then
         GameTooltip:SetPoint(vPoint .. "LEFT", anchorRow or flyout, vPoint .. "RIGHT", anchorRow and (PAD + 4) or 4, 0)
     else
@@ -179,6 +205,7 @@ local function placeTooltip(anchorRow, fill)
     fill(GameTooltip)
     GameTooltip:Show()
     if GameTooltip_ShowCompareItem then pcall(GameTooltip_ShowCompareItem, GameTooltip) end
+    anchorComparisons()
 end
 Bar.PlaceTooltip = placeTooltip
 
@@ -258,8 +285,8 @@ local function showFlyout(owner, getEntries, emptyText, ownerTooltip)
     local entries = getEntries()
     local n = #entries
     flyout:SetScale(bar:GetEffectiveScale() / UIParent:GetEffectiveScale())
-    local up = flyoutUp()
-    flyout.side = Bar:IsVertical() and sideOfBar() or false   -- false, not nil: horizontal bar
+    local up, toRight = opensUp(), opensRight()
+    flyout.toRight, flyout.vPoint = toRight, up and "BOTTOM" or "TOP"
     for i, e in ipairs(entries) do
         local b = flyoutRow(i)
         b.icon:SetTexture(e.icon or QUESTION_MARK)
@@ -288,17 +315,17 @@ local function showFlyout(owner, getEntries, emptyText, ownerTooltip)
     local rows = math.max(1, n)
     flyout:SetSize(FLYOUT_WIDTH, PAD * 2 + rows * FLYOUT_ROW + (rows - 1) * 2)
     flyout:ClearAllPoints()
-    local gap = PAD + 2   -- clear of the bar's own edge
-    if flyout.side == "RIGHT" then
-        if up then flyout:SetPoint("BOTTOMLEFT", owner, "BOTTOMRIGHT", gap, 0)
-        else flyout:SetPoint("TOPLEFT", owner, "TOPRIGHT", gap, 0) end
-    elseif flyout.side == "LEFT" then
-        if up then flyout:SetPoint("BOTTOMRIGHT", owner, "BOTTOMLEFT", -gap, 0)
-        else flyout:SetPoint("TOPRIGHT", owner, "TOPLEFT", -gap, 0) end
-    elseif up then
-        flyout:SetPoint("BOTTOMLEFT", owner, "TOPLEFT", 0, gap)
+    -- Beside a vertical bar (clear of its edge), above or below a horizontal one; the
+    -- list lines up with the button and runs towards the middle of the screen.
+    local gap = PAD + 2
+    local v = up and "BOTTOM" or "TOP"
+    if Bar:IsVertical() then
+        if toRight then flyout:SetPoint(v .. "LEFT", owner, v .. "RIGHT", gap, 0)
+        else flyout:SetPoint(v .. "RIGHT", owner, v .. "LEFT", -gap, 0) end
     else
-        flyout:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -gap)
+        local h = toRight and "LEFT" or "RIGHT"
+        if up then flyout:SetPoint("BOTTOM" .. h, owner, "TOP" .. h, 0, gap)
+        else flyout:SetPoint("TOP" .. h, owner, "BOTTOM" .. h, 0, -gap) end
     end
     flyout:Show()
     if ownerTooltip then placeTooltip(nil, ownerTooltip) else GameTooltip_Hide() end
