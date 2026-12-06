@@ -975,10 +975,11 @@ check(fly and fly:IsShown(), "hovering a slot opens the list")
 local row1 = fly.buttons[1]
 check(row1 ~= nil and row1:IsShown(), "the list has a row for the bag trinket")
 check(GameTooltip._owner == fly and GameTooltip._point and GameTooltip._point[2] == fly
-    and GameTooltip._point[3]:find("RIGHT"), "equipped item's tooltip sits beside the list, not over the button")
+    and GameTooltip._point[1] == "BOTTOMLEFT" and GameTooltip._point[3] == "TOPLEFT",
+    "equipped item's tooltip sits on top of the list, not over the button")
 row1._scripts.OnEnter(row1)
-check(GameTooltip._point[2] == row1 and GameTooltip._point[1]:find("LEFT") and GameTooltip._point[3]:find("RIGHT"),
-    "hovering a list entry puts its tooltip to the right of that entry")
+check(GameTooltip._point[2] == fly and GameTooltip._point[1] == "BOTTOMLEFT" and GameTooltip._point[3] == "TOPLEFT",
+    "hovering a list entry puts its tooltip on top of the list")
 TrepArmoryBarSets._scripts.OnEnter(TrepArmoryBarSets)
 check(fly.buttons[1]:IsShown(), "hovering the sets button lists the sets")
 
@@ -1178,7 +1179,8 @@ check(TrepArmoryBarSets._point[4] == 4 and TrepArmoryBarSets._point[5] == -(4 + 
 TrepArmoryBarSlot14._scripts.OnEnter(TrepArmoryBarSlot14)
 check(TrepArmoryBarFlyout._point[3]:find("RIGHT") and TrepArmoryBarFlyout._point[1]:find("LEFT"),
     "vertical bar: the list opens to the side of the button")
-check(GameTooltip._point[1]:find("LEFT") and GameTooltip._point[3]:find("RIGHT"), "and its tooltip goes further out, not over the bar")
+check(GameTooltip._point[2] == TrepArmoryBarFlyout and GameTooltip._point[1] == "BOTTOMLEFT" and GameTooltip._point[3] == "TOPLEFT",
+    "and its tooltip sits on top of the list, not over the bar")
 EB._scripts.OnEnter(EB)
 check(GameTooltip._anchor == "ANCHOR_RIGHT", "vertical bar on the left half: tooltips to the right")
 
@@ -1191,11 +1193,11 @@ local function hoverSlot()
 end
 local cases = {
     -- orientation, centre x, centre y, list point, list's point on the button, tooltip point, its point on the list
-    { "vertical", 900, 200, "BOTTOMLEFT", "BOTTOMRIGHT", "BOTTOMLEFT", "BOTTOMRIGHT", "near the centre, lower: right and up" },
-    { "vertical", 300, 600, "TOPLEFT", "TOPRIGHT", "TOPLEFT", "TOPRIGHT", "left side, upper: right and down" },
-    { "vertical", 1400, 600, "TOPRIGHT", "TOPLEFT", "TOPRIGHT", "TOPLEFT", "near the right edge, upper: left and down" },
-    { "horizontal", 900, 200, "BOTTOMLEFT", "TOPLEFT", "BOTTOMLEFT", "BOTTOMRIGHT", "near the centre, lower: above, runs right" },
-    { "horizontal", 1450, 600, "TOPRIGHT", "BOTTOMRIGHT", "TOPRIGHT", "TOPLEFT", "near the right edge, upper: below, runs left" },
+    { "vertical", 900, 200, "BOTTOMLEFT", "BOTTOMRIGHT", "BOTTOMLEFT", "TOPLEFT", "near the centre, lower: right and up" },
+    { "vertical", 300, 600, "TOPLEFT", "TOPRIGHT", "TOPLEFT", "BOTTOMLEFT", "left side, upper: right and down" },
+    { "vertical", 1450, 600, "TOPRIGHT", "TOPLEFT", "TOPRIGHT", "BOTTOMRIGHT", "near the right edge, upper: left and down" },
+    { "horizontal", 900, 200, "BOTTOMLEFT", "TOPLEFT", "BOTTOMLEFT", "TOPLEFT", "near the centre, lower: above, runs right" },
+    { "horizontal", 1450, 600, "TOPRIGHT", "BOTTOMRIGHT", "TOPRIGHT", "BOTTOMRIGHT", "near the right edge, upper: below, runs left" },
 }
 GameTooltip._left, GameTooltip._right = 300, 600   -- room for the comparisons on the right
 for _, c in ipairs(cases) do
@@ -1204,20 +1206,19 @@ for _, c in ipairs(cases) do
     if not c[6]:find("LEFT") then GameTooltip._left, GameTooltip._right = 1000, 1200 end   -- room on the left
     local lp, tp, s1, s2 = hoverSlot()
     check(lp[1] == c[4] and lp[2] == TrepArmoryBarSlot14 and lp[3] == c[5], c[1] .. " bar, " .. c[8] .. ": list")
-    check(tp[1] == c[6] and tp[2] == fl and tp[3] == c[7], c[1] .. " bar, " .. c[8] .. ": tooltip beside the list")
+    check(tp[1] == c[6] and tp[2] == fl and tp[3] == c[7], c[1] .. " bar, " .. c[8] .. ": tooltip on top of / below the list")
     local outward = c[6]:find("LEFT") and "RIGHT" or "LEFT"
     check(s1[2] == GameTooltip and s1[3]:find(outward) and s2[2] == tips[1] and s2[3]:find(outward),
         c[1] .. " bar, " .. c[8] .. ": comparison tooltips follow on the same side")
     GameTooltip._left, GameTooltip._right = 300, 600
 end
--- comparisons that don't fit on the right go on the far side of the bar, not over the list
+-- comparisons that don't fit on the right go on the tooltip's other side (it's above the list, so that's clear)
 o.orientation = "vertical"; ns:Fire("ARMORYBAR_CHANGED")
 MOCK.cx, MOCK.cy = 900, 200
 GameTooltip._left, GameTooltip._right = 1100, 1400
-TrepArmoryBar._left, fl._left = 880, 930
 local _, _, s1, s2 = hoverSlot()
-check(s1[1] == "BOTTOMRIGHT" and s1[2] == TrepArmoryBar and s1[3] == "BOTTOMLEFT" and s2[2] == tips[1],
-    "no room on the right: comparisons go left of the bar, clear of the list")
+check(s1[1] == "BOTTOMRIGHT" and s1[2] == GameTooltip and s1[3] == "BOTTOMLEFT" and s2[2] == tips[1]
+    and s2[3] == "BOTTOMLEFT", "no room on the right: comparisons go to the left of the item tooltip")
 -- "Equipped" comparison tooltips can be turned off
 ns.UI:Open("settings", "armorybar")
 ns.ArmoryBar.OptionsPanel.compare._scripts.OnClick(ns.ArmoryBar.OptionsPanel.compare)

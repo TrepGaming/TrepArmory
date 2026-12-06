@@ -124,14 +124,15 @@ function Bar:Equip(entry, invSlot) ns.Gear:EquipEntry(entry, invSlot) end
 ---------------------------------------------------------------------------
 -- Where things open.
 --   left or right: to the right (reading direction), unless there isn't room for
---                  the list and its tooltip between the bar and the right edge of
+--                  the list and a tooltip between the bar and the right edge of
 --                  the screen; then to the left.
 --   up or down:    in the lower half of the screen lists grow upwards, in the
 --                  upper half downwards.
 -- A vertical bar's lists open beside it; a horizontal bar's above or below it.
--- Tooltips go further out than the list, never back over it or the bar. The item
--- comparison ("Equipped") tooltips follow on the same side when they fit, and
--- otherwise go on the far side of the bar, so they never cover the list either.
+-- The tooltip of the item you hover sits on top of the list (below it when the
+-- list grows downwards), lined up with the list's edge, so it never covers the
+-- list or the bar. The item comparison ("Equipped") tooltips sit beside that
+-- tooltip: on the same side as the list when they fit, otherwise the other side.
 ---------------------------------------------------------------------------
 local TOOLTIP_ROOM = 340   -- screen pixels kept free for a tooltip
 
@@ -149,10 +150,10 @@ local function opensUp()
     return y < (UIParent:GetHeight() / 2)
 end
 
--- Right, unless the list plus a tooltip wouldn't fit to the right of the bar.
+-- Right, unless the list (or its tooltip, which sits on top of it) wouldn't fit to the right of the bar.
 local function opensRight()
     local x = screenPos()
-    local need = (bar:GetWidth() or 0) / 2 * screenScale(bar) + FLYOUT_WIDTH * screenScale(bar) + TOOLTIP_ROOM
+    local need = (bar:GetWidth() or 0) / 2 * screenScale(bar) + math.max(FLYOUT_WIDTH * screenScale(bar), TOOLTIP_ROOM)
     return x + need <= UIParent:GetWidth()
 end
 Bar.OpensUp, Bar.OpensRight = opensUp, opensRight
@@ -175,15 +176,9 @@ end
 
 local function compareWanted() return opts().compareTooltips ~= false end
 
--- Left and right edges of a frame in UIParent coordinates.
-local function edges(f)
-    local s = screenScale(f)
-    return (f:GetLeft() or 0) * s, (f:GetRight() or 0) * s
-end
-
 -- The game puts the item comparison tooltips on whichever side of the tooltip has
--- more room, which can be back over the list. Place them ourselves (or hide them
--- when they're turned off in Settings).
+-- more room. Place them ourselves beside the item's tooltip (or hide them when
+-- they're turned off in Settings).
 local function anchorComparisons()
     if not (flyout and flyout:IsShown()) then return end
     if GameTooltip.GetOwner and GameTooltip:GetOwner() ~= flyout then return end
@@ -203,20 +198,14 @@ local function anchorComparisons()
     end
     if #shown == 0 then return end
 
-    local toRight, v = flyout.toRight, flyout.vPoint
-    local _, tipRight = edges(GameTooltip)
-    local tipLeft = edges(GameTooltip)
-    local sameSide
-    if toRight then sameSide = tipRight + width <= UIParent:GetWidth() else sameSide = tipLeft - width >= 0 end
-    -- Same side: chain outwards from the tooltip. Otherwise: on the far side of the
-    -- bar and the list, whichever reaches further.
-    local goRight, prev = toRight, GameTooltip
-    if not sameSide then
-        goRight = not toRight
-        local barL, barR = edges(bar)
-        local flyL, flyR = edges(flyout)
-        if goRight then prev = (barR >= flyR) and bar or flyout else prev = (barL <= flyL) and bar or flyout end
-    end
+    -- Lined up with the item tooltip's edge nearest the list.
+    local v = flyout.vPoint == "BOTTOM" and "BOTTOM" or "TOP"
+    local s = screenScale(GameTooltip)
+    local tipLeft, tipRight = (GameTooltip:GetLeft() or 0) * s, (GameTooltip:GetRight() or 0) * s
+    local goRight = flyout.toRight
+    if goRight and tipRight + width > UIParent:GetWidth() then goRight = false
+    elseif not goRight and tipLeft - width < 0 then goRight = true end
+    local prev = GameTooltip
     for _, t in ipairs(shown) do
         t:ClearAllPoints()
         if goRight then
@@ -232,16 +221,17 @@ if type(TooltipComparisonManager) == "table" and TooltipComparisonManager.Anchor
     hooksecurefunc(TooltipComparisonManager, "AnchorShoppingTooltips", anchorComparisons)
 end
 
--- A tooltip for the list (or one of its rows): beside the list on the side away
--- from the bar, lined up with the end of the list nearest the bar.
-local function placeTooltip(anchorRow, fill)
+-- A tooltip for the list or one of its rows: on top of the list (below it when the
+-- list grows downwards), lined up with the list's left edge (right edge when the
+-- list opens to the left).
+local function placeTooltip(_, fill)
     GameTooltip:SetOwner(flyout, "ANCHOR_NONE")
     GameTooltip:ClearAllPoints()
-    local toRight, vPoint = flyout.toRight, flyout.vPoint
-    if toRight then
-        GameTooltip:SetPoint(vPoint .. "LEFT", anchorRow or flyout, vPoint .. "RIGHT", anchorRow and (PAD + 4) or 4, 0)
+    local h = flyout.toRight and "LEFT" or "RIGHT"
+    if flyout.vPoint == "BOTTOM" then   -- list grows upwards: tooltip above it
+        GameTooltip:SetPoint("BOTTOM" .. h, flyout, "TOP" .. h, 0, 4)
     else
-        GameTooltip:SetPoint(vPoint .. "RIGHT", anchorRow or flyout, vPoint .. "LEFT", anchorRow and -(PAD + 4) or -4, 0)
+        GameTooltip:SetPoint("TOP" .. h, flyout, "BOTTOM" .. h, 0, -4)
     end
     fill(GameTooltip)
     GameTooltip:Show()
