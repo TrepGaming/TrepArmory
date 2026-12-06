@@ -39,7 +39,8 @@ local function zoneMatches(arg)
     return false
 end
 
-register("mounted",     "Mounted",               nil, function() return IsMounted() end)
+-- IsMounted() is also true on a flight path; a taxi isn't your mount.
+register("mounted",     "Mounted",               nil, function() return IsMounted() and not UnitOnTaxi("player") end)
 register("swimming",    "Swimming",              nil, function() return IsSwimming() end)
 register("combat",      "In combat",             nil, function() return UnitAffectingCombat("player") end)
 register("resting",     "Resting (inn or city)", nil, function() return IsResting() end)

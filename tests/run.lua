@@ -109,6 +109,8 @@ local W = {
     containers = {},    -- [bag] = { size = n, items = { [slot] = itemID } }
     lockTicks = 0,      -- moved items stay locked for this many mover ticks
     locks = {},
+    invLocks = {},      -- [invSlot] = true while an Equipment Manager swap is moving it
+    asyncSwap = false,  -- UseEquipmentSet moves items and finishes on a later timer, like the real client
 }
 local timers, tickers = {}, {}
 
@@ -149,7 +151,8 @@ function InCombatLockdown() return W.combat end
 function UnitAffectingCombat() return W.combat end
 function UnitCastingInfo() return W.casting and "Spell" or nil end
 function UnitClass() return "Druid", "DRUID" end
-function IsMounted() return W.mounted end
+function IsMounted() return W.mounted or W.taxi end
+function UnitOnTaxi() return W.taxi or false end
 function IsSwimming() return W.swimming end
 function IsResting() return W.resting end
 function IsInGroup() return false end
@@ -181,7 +184,7 @@ bit = {
 }
 
 C_Timer = {
-    After = function(_, fn) table.insert(timers, fn) end,
+    After = function(delay, fn) table.insert(timers, { delay = delay or 0, fn = fn, n = #timers }) end,
     NewTicker = function(_, fn)
         local t = { fn = fn, cancelled = false }
         function t:Cancel() self.cancelled = true end
@@ -193,7 +196,9 @@ local function flush()
     for _ = 1, 10 do
         if #timers == 0 then return end
         local run = timers; timers = {}
-        for _, fn in ipairs(run) do fn() end
+        -- shorter delays first (stable), so a timeout never beats the thing it guards
+        table.sort(run, function(a, b) if a.delay ~= b.delay then return a.delay < b.delay end return a.n < b.n end)
+        for _, t in ipairs(run) do t.fn() end
     end
 end
 -- Run the bank mover's ticker until it stops (the rules ticker never stops; it isn't tagged).
@@ -225,6 +230,7 @@ function GetMacroInfo(i) local n = W.macros[i]; if n then return n, 1, "/cast Fi
 function GetMacroIndexByName(n) for i, m in ipairs(W.macros) do if m == n then return i end end return 0 end
 function ClearCursor() W.cursor = nil end
 function GetCursorInfo() return W.cursor and W.cursor[1] or nil end
+function CursorHasItem() return W.cursor ~= nil and W.cursor[1] == "item" end
 function PickupMacro(i) W.cursor = { "macro", i } end
 function PickupAction(slot) W.cursor = W.bars[slot]; W.bars[slot] = nil end
 function PlaceAction(slot)
@@ -246,7 +252,10 @@ C_Item = {
     GetItemNameByID = function(id) return "Item" .. id end,
     GetItemIconByID = function() return 1 end,
     GetItemQualityByID = function() return 3 end,
-    GetItemInfoInstant = function(id) return id, "Weapon", "x", W.equipLoc[id] or "INVTYPE_WEAPON" end,
+    GetItemInfoInstant = function(id)
+        if type(id) == "string" then id = tonumber(id:match("item:(%d+)")) end
+        return id, "Weapon", "x", W.equipLoc[id] or "INVTYPE_WEAPON"
+    end,
 }
 W.equipLoc = {}          -- itemID -> INVTYPE_*
 W.fits = {}              -- itemID -> { [invSlot] = true }
@@ -281,7 +290,7 @@ C_Container = {
         return id and { itemID = id, isLocked = W.locks[b .. ":" .. s] ~= nil } or nil
     end,
     PickupContainerItem = function(b, s)
-
+        if W.swapPending and W.locks[b .. ":" .. s] then W.conflict = true; return end
         local c = bag(b)
         if W.cursor and W.cursor[1] == "item" then
             if W.bankRefuses and b >= 6 then return end      -- leave it on the cursor
@@ -298,10 +307,11 @@ C_Container = {
 }
 C_Bank = { FetchPurchasedBankTabIDs = function() return { 6, 7 } end }
 function GetInventoryItemID(_, slot) return W.worn[slot] end
-function IsInventoryItemLocked() return false end
+function IsInventoryItemLocked(slot) return W.invLocks[slot] ~= nil end
 local WEAPON = { [16] = true, [17] = true, [18] = true }
 function PickupInventoryItem(slot)
     assert(not W.combat or WEAPON[slot], "armor/trinket change in combat")
+    if W.invLocks[slot] then W.conflict = true; return end   -- touching an item mid-swap
     if W.cursor and W.cursor[1] == "item" then   -- equip what's on the cursor, swapping
         local old = W.worn[slot]
         W.worn[slot] = W.cursor[2]
@@ -312,17 +322,19 @@ function PickupInventoryItem(slot)
         W.cursor = { "item", W.worn[slot], from = { inv = slot } }
     end
 end
+-- The real client fills this with item links, not IDs.
+local function itemLink(id) return ("|cffa335ee|Hitem:%d::::::::80:::::|h[Item %d]|h|r"):format(id, id) end
 function GetInventoryItemsForSlot(invSlot, out)
     for inv, id in pairs(W.worn) do
-        if W.fits[id] and W.fits[id][invSlot] then out[ITEM_INVENTORY_LOCATION_PLAYER + inv] = id end
+        if W.fits[id] and W.fits[id][invSlot] then out[ITEM_INVENTORY_LOCATION_PLAYER + inv] = itemLink(id) end
     end
     for b, c in pairs(W.containers) do
         for s, id in pairs(c.items) do
             if W.fits[id] and W.fits[id][invSlot] then
                 if b >= 6 then
-                    out[ITEM_INVENTORY_LOCATION_BANK + ITEM_INVENTORY_LOCATION_BAGS + (b - 5) * 256 + s] = id
+                    out[ITEM_INVENTORY_LOCATION_BANK + ITEM_INVENTORY_LOCATION_BAGS + (b - 5) * 256 + s] = itemLink(id)
                 else
-                    out[ITEM_INVENTORY_LOCATION_PLAYER + ITEM_INVENTORY_LOCATION_BAGS + b * 256 + s] = id
+                    out[ITEM_INVENTORY_LOCATION_PLAYER + ITEM_INVENTORY_LOCATION_BAGS + b * 256 + s] = itemLink(id)
                 end
             end
         end
@@ -355,12 +367,88 @@ C_EquipmentSet = {
     end,
     GetEquipmentSetInfo = function(id)
         local s = W.sets[id]; if not s then return nil end
-        return s.name, 1, id, s.equipped, 10, s.equipped and 10 or 0, 10, 0
+        local equipped = s.equipped
+        if W.asyncSwap then   -- worked out from what's worn, as the client does
+            equipped = next(s.items) ~= nil
+            for inv, item in pairs(s.items) do if W.worn[inv] ~= item then equipped = false end end
+        end
+        return s.name, 1, id, equipped, 10, equipped and 10 or 0, 10, 0
     end,
     GetEquipmentSetID = function(name) for id, s in pairs(W.sets) do if s.name == name then return id end end end,
     EquipmentSetContainsLockedItems = function() return false end,
     UseEquipmentSet = function(id)
         assert(not W.combat, "UseEquipmentSet in combat")
+        if W.realSwap then
+            -- What /ta trace showed on WoW: Forever: EQUIPMENT_SWAP_FINISHED ~50 ms
+            -- after the call, no item locks at all, and the server swap lands
+            -- ~400 ms later, exchanging whatever is in those two places by then.
+            local moves = {}
+            for inv, item in pairs(W.sets[id].items) do
+                if W.worn[inv] ~= item then
+                    for b, c in pairs(W.containers) do
+                        for sl, it in pairs(c.items) do
+                            if it == item then table.insert(moves, { inv = inv, b = b, s = sl }) end
+                        end
+                    end
+                end
+            end
+            W.useCount = (W.useCount or 0) + 1
+            C_Timer.After(0.05, function() fire("EQUIPMENT_SWAP_FINISHED", true, id) end)
+            C_Timer.After(0.4, function()
+                for _, m in ipairs(moves) do
+                    local c = bag(m.b)
+                    W.worn[m.inv], c.items[m.s] = c.items[m.s], W.worn[m.inv]
+                end
+            end)
+            return true
+        end
+        if W.asyncSwap then
+            -- lock every item the swap moves; it lands on a later frame, or fails if
+            -- anything else picks those items up in the meantime
+            local moves = {}
+            for inv, item in pairs(W.sets[id].items) do
+                if W.worn[inv] ~= item then
+                    for b, c in pairs(W.containers) do
+                        for sl, it in pairs(c.items) do
+                            if it == item then table.insert(moves, { inv = inv, b = b, s = sl }) end
+                        end
+                    end
+                end
+            end
+            for _, m in ipairs(moves) do W.invLocks[m.inv] = true; W.locks[m.b .. ":" .. m.s] = 1000 end
+            W.swapPending = id; W.conflict = false
+            W.useCount = (W.useCount or 0) + 1
+            if W.optimistic then
+                -- items show in their new places at once and the finish event fires
+                -- inside this call, but they stay locked until the server confirms
+                for _, m in ipairs(moves) do
+                    local c = bag(m.b)
+                    W.worn[m.inv], c.items[m.s] = c.items[m.s], W.worn[m.inv]
+                end
+                fire("EQUIPMENT_SWAP_FINISHED", true, id)
+                C_Timer.After(0.5, function()
+                    for _, m in ipairs(moves) do W.invLocks[m.inv] = nil; W.locks[m.b .. ":" .. m.s] = nil end
+                    if W.conflict then W.swapFailed = true end
+                    W.swapPending = nil
+                end)
+                return true
+            end
+            if W.finishEarly then fire("EQUIPMENT_SWAP_FINISHED", true, id) end
+            C_Timer.After(0.5, function()
+                local ok = not W.conflict
+                for _, m in ipairs(moves) do
+                    W.invLocks[m.inv] = nil; W.locks[m.b .. ":" .. m.s] = nil
+                    if ok then
+                        local c = bag(m.b)
+                        W.worn[m.inv], c.items[m.s] = c.items[m.s], W.worn[m.inv]
+                    end
+                end
+                if not ok then W.swapFailed = true end
+                W.swapPending = nil
+                if not W.finishEarly then fire("EQUIPMENT_SWAP_FINISHED", ok, id) end
+            end)
+            return true
+        end
         for sid, s in pairs(W.sets) do s.equipped = (sid == id) end
         W.useCount = (W.useCount or 0) + 1
         fire("EQUIPMENT_SWAP_FINISHED", true, id)
@@ -906,6 +994,92 @@ check(W.worn[13] == 3001 and ns:IsQueued("slot13"), "trinket rule in combat wait
 W.combat = false; fire("PLAYER_REGEN_ENABLED"); flush()
 check(W.worn[13] == 5001, "...and applies when it ends")
 W.mounted = false; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); flush(); flush()
+
+-- Carrot rule plus a whole-set rule that requires being unmounted (reported Dec 5):
+-- on dismount the set swap and the trinket restore start together. The restore
+-- must wait for the swap, not grab the same trinket while it's locked.
+W.asyncSwap = true
+W.worn[13], W.worn[14] = 3001, 3002
+bag(0).items = { [1] = 5001 }
+local RESTO = addSet("Resto", { [13] = 3001, [14] = 3002 })
+local restoDraft = ns.Rules:NewDraft()
+restoDraft.name, restoDraft.setID = "Resto when unmounted", RESTO
+table.insert(restoDraft.conditions, { key = "mounted", negate = true })
+local restoRule = ns.Rules:Save(restoDraft)
+flush(); flush()
+check(ns.Rules:IsActive(restoRule.id) and W.worn[13] == 3001, "resto rule active while unmounted")
+
+W.mounted = true; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); flush(); flush()
+check(W.worn[13] == 5001 and not W.swapFailed, "mounting with a set rule active: carrot on")
+
+W.chat = {}
+W.mounted = false; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); flush(); flush(); flush()
+check(not W.swapFailed and not W.conflict, "dismounting: the trinket restore doesn't collide with the set swap")
+check(W.worn[13] == 3001 and W.worn[14] == 3002 and bag(0).items[1] == 5001,
+    "dismounting: resto trinkets back on, carrot back in the bag")
+check(not W.invLocks[13] and not W.locks["0:1"], "nothing left locked")
+
+-- a set that wants a different trinket 1 than the one worn before mounting keeps it
+W.mounted = true; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); flush(); flush()
+W.sets[RESTO].items[13] = 3003; bag(0).items[2] = 3003; W.fits[3003] = W.fits[3003] or { [13] = true, [14] = true }
+W.mounted = false; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); flush(); flush(); flush()
+check(W.worn[13] == 3003 and not W.swapFailed, "dismounting: the set's own trinket wins over the pre-mount one")
+
+-- same again, but the client reports the swap finished before the items land
+W.finishEarly = true
+W.mounted = true; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); flush(); flush()
+check(W.worn[13] == 5001, "finish-early: carrot on")
+W.mounted = false; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); flush(); flush(); flush()
+check(W.worn[13] == 3003 and not W.swapFailed and not W.conflict,
+    "finish-early: restore waits on the item locks and leaves the set's trinket")
+W.finishEarly = false
+
+-- and again where the new trinket shows at once and the finish event fires inside
+-- UseEquipmentSet, before the carrot rule has been marked as ended (Dec 5 retest)
+W.optimistic = true
+SlashCmdList.TREPARMORY("trace")
+W.mounted = true; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); flush(); flush(); flush()
+check(W.worn[13] == 5001 and not W.swapFailed, "optimistic: carrot on")
+W.mounted = false; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); flush(); flush(); flush()
+check(W.worn[13] == 3003 and not W.swapFailed and not W.conflict,
+    "optimistic: the ended carrot rule isn't re-applied over the set's trinket")
+W.optimistic = false
+
+-- WoW: Forever timing (Dec 5 trace): every second dismount the restore swapped the
+-- carrot out, then the set's late swap put it straight back in.
+W.realSwap = true
+W.worn[13] = 3003; bag(0).items = { [1] = 5001, [2] = 3001 }
+for cycle = 1, 4 do
+    W.mounted = true; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); for _ = 1, 4 do flush() end
+    local mounted13 = W.worn[13]
+    W.mounted = false; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); for _ = 1, 4 do flush() end
+    check(mounted13 == 5001 and W.worn[13] == 3003,
+        ("real timing, cycle %d: carrot on when mounted, set trinket on after dismount"):format(cycle))
+end
+W.realSwap = false
+
+-- a flight path counts as mounted for IsMounted(), but not for the Mounted condition
+W.taxi = true; fire("PLAYER_CONTROL_LOST"); for _ = 1, 4 do flush() end
+check(W.worn[13] == 3003 and not ns.Rules:IsActive(carrotRule.id), "no carrot on a flight path")
+W.taxi = false; fire("PLAYER_CONTROL_GAINED"); for _ = 1, 4 do flush() end
+check(W.worn[13] == 3003, "...or after landing")
+
+-- a carrot equip still waiting on a lock when you dismount must not land afterwards
+-- (Dec 5 retest: every second dismount swapped the carrot out, then back in)
+W.invLocks[13] = true                                   -- slot busy, so the carrot equip waits
+W.mounted = true; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); flush()
+check(W.worn[13] ~= 5001, "carrot equip is waiting on the lock")
+W.mounted = false; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); flush()
+W.invLocks[13] = nil                                    -- lock clears after the dismount
+for _ = 1, 30 do flush() end
+check(W.worn[13] ~= 5001 and not ns.Rules:IsActive(carrotRule.id),
+    "a stale carrot equip is dropped once the rule has ended")
+local traceText = table.concat(ns.char.trace or {}, "\n")
+check(traceText:find("UseEquipmentSet returned true", 1, true) and traceText:find("no longer matches", 1, true)
+    and traceText:find("MOUNT_DISPLAY_CHANGED", 1, true), "/ta trace records the swap, the rule decisions and events")
+SlashCmdList.TREPARMORY("trace")
+check(ns.char.trace == nil and ns.char.traceOff ~= nil, "/ta trace again turns it off and keeps the log")
+ns.Rules:Delete(restoRule.id); W.asyncSwap = false; flush()
 
 -- weapon kind
 local wd = ns.ItemSets:NewDraft("weapon")

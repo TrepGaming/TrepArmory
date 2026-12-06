@@ -19,6 +19,8 @@ ItemSets.SLOT_LABELS = { [13] = "Trinket 1", [14] = "Trinket 2", [16] = "Main Ha
                          [18] = "Ranged" }
 local IN_COMBAT_OK = { [16] = true, [17] = true, [18] = true }   -- INVSLOTS_EQUIPABLE_IN_COMBAT
 local STEP_DELAY = 0.3   -- between swaps of a multi-slot set, so item locks clear
+local LOCK_WAIT = 0.2    -- poll interval while an item or set swap is still in flight
+local MAX_LOCK_WAITS = 25
 
 ---------------------------------------------------------------------------
 -- Gear: find and equip single items
@@ -29,15 +31,19 @@ local STEP_DELAY = 0.3   -- between swaps of a multi-slot set, so item locks cle
 function Gear:Candidates(invSlot)
     local found, list = {}, {}
     GetInventoryItemsForSlot(invSlot, found)
-    for location, itemID in pairs(found) do
+    for location, item in pairs(found) do
+        -- The retail client fills this table with item links, not item IDs
+        -- (Blizzard's own tutorials pass the values to C_Item.GetItemInfo), so
+        -- turn each one into a numeric itemID before comparing it to anything.
+        local itemID = type(item) == "number" and item or C_Item.GetItemInfoInstant(item)
         local d = ns.Bank.Decode(location)
-        local entry = { location = location, itemID = itemID }
+        local entry = { location = location, itemID = itemID, link = type(item) == "string" and item or nil }
         if d.isBags and not d.isBank then
             entry.bag, entry.slot = d.bag, d.slot
         elseif d.isPlayer and not d.isBags and d.slot ~= invSlot then
             entry.invSlot = d.slot
         end
-        if entry.bag or entry.invSlot then table.insert(list, entry) end
+        if itemID and (entry.bag or entry.invSlot) then table.insert(list, entry) end
     end
     table.sort(list, function(a, b) return a.location < b.location end)
     return list
@@ -58,7 +64,15 @@ local function doEquip(entry, invSlot)
         if GetInventoryItemID("player", entry.invSlot) ~= entry.itemID then return false end
         PickupInventoryItem(entry.invSlot)
     end
+    -- If the pickup didn't take (item locked), don't lift the worn item onto the cursor.
+    if not CursorHasItem() then
+        ns:Trace("Gear: pickup of %s from %s refused; %s", tostring(entry.itemID),
+            entry.bag and (entry.bag .. "/" .. entry.slot) or ("inv " .. tostring(entry.invSlot)), ns:TraceGear())
+        ClearCursor()
+        return false
+    end
     PickupInventoryItem(invSlot)   -- equips it; whatever was there goes where it came from
+    ns:Trace("Gear: placed %s into %d; %s", tostring(entry.itemID), invSlot, ns:TraceGear())
     ClearCursor()                  -- if the game refused, put it back
     return true
 end
@@ -74,7 +88,13 @@ function Gear:EquipEntry(entry, invSlot)
         ns:Announce("Will equip %s when combat ends.", C_Item.GetItemNameByID(entry.itemID) or "item")
         return
     end
-    doEquip(entry, invSlot)
+    if not doEquip(entry, invSlot) then
+        -- the item moved since the list was built; try where it is now
+        local fresh = Gear:Find(entry.itemID, invSlot)
+        if not (fresh and doEquip(fresh, invSlot)) then
+            ns:Print("Couldn't equip %s: it's no longer where it was.", C_Item.GetItemNameByID(entry.itemID) or "item")
+        end
+    end
 end
 
 -- Equip an item by ID into invSlot if it isn't there already. Returns false if
@@ -87,15 +107,34 @@ function Gear:EquipItem(itemID, invSlot)
     return true
 end
 
--- Equip { [invSlot] = itemID, ... } one slot at a time.
-function Gear:EquipMany(plan, label)
+-- Is the worn item, or the item we'd pick up, mid-move?
+local function busy(invSlot, entry)
+    if ns.Sets:IsSwapping() or IsInventoryItemLocked(invSlot) then return true end
+    if entry and entry.bag then
+        local info = C_Container.GetContainerItemInfo(entry.bag, entry.slot)
+        return info and info.isLocked or false
+    end
+    return entry and entry.invSlot and IsInventoryItemLocked(entry.invSlot) or false
+end
+
+-- Equip { [invSlot] = itemID, ... } one slot at a time. Each step waits while an
+-- Equipment Manager swap or an item lock is in flight, then re-checks the slot.
+-- expect (optional): { [invSlot] = itemID } -- skip a slot once something other
+-- than this is worn there (e.g. a set swap that landed while we waited).
+-- valid (optional): function; checked before every step, so a swap that is still
+-- waiting stops once whatever asked for it no longer applies (the rule ended).
+function Gear:EquipMany(plan, label, expect, valid)
     local slots = {}
     for invSlot in pairs(plan) do table.insert(slots, invSlot) end
     table.sort(slots)
     local missing = {}
-    local i = 0
-    local function nextStep()
-        i = i + 1
+    local i, waits = 0, 0
+    local function nextStep(again)
+        if not again then i = i + 1; waits = 0 end
+        if valid and not valid() then
+            ns:Trace("Gear[%s]: no longer wanted; stopping", label or "?")
+            return
+        end
         local invSlot = slots[i]
         if not invSlot then
             if #missing > 0 then
@@ -104,7 +143,23 @@ function Gear:EquipMany(plan, label)
             return
         end
         local itemID = plan[invSlot]
-        if GetInventoryItemID("player", invSlot) ~= itemID then
+        local worn = GetInventoryItemID("player", invSlot)
+        if expect and expect[invSlot] ~= nil and worn ~= expect[invSlot] and worn ~= itemID
+            and not IsInventoryItemLocked(invSlot) then
+            ns:Trace("Gear[%s]: slot %d now holds %s, not %s; leaving it", label or "?", invSlot, tostring(worn),
+                tostring(expect[invSlot]))
+            nextStep()   -- someone else changed this slot; leave it
+        elseif worn ~= itemID then
+            if not InCombatLockdown() and busy(invSlot, self:Find(itemID, invSlot)) and waits < MAX_LOCK_WAITS then
+                waits = waits + 1
+                if waits == 1 or waits % 5 == 0 then
+                    ns:Trace("Gear[%s]: slot %d busy (swapping=%s), wait %d; %s", label or "?", invSlot,
+                        tostring(ns.Sets:IsSwapping()), waits, ns:TraceGear())
+                end
+                C_Timer.After(LOCK_WAIT, function() nextStep(true) end)
+                return
+            end
+            ns:Trace("Gear[%s]: equip %s into %d (was %s)", label or "?", tostring(itemID), invSlot, tostring(worn))
             if not self:EquipItem(itemID, invSlot) then
                 table.insert(missing, C_Item.GetItemNameByID(itemID) or ("item " .. itemID))
             end

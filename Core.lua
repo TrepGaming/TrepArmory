@@ -85,6 +85,29 @@ function ns:Debug(fmt, ...)
     end
 end
 
+-- Trace log for diagnosing gear swaps: `/ta trace` turns it on. Lines are kept in
+-- TrepArmoryCharDB.trace (last 400), so they're on disk after /reload or logout.
+local TRACE_MAX = 400
+function ns:Trace(fmt, ...)
+    local t = self.char and self.char.trace
+    if not t then return end
+    local ok, msg = pcall(string.format, fmt, ...)
+    table.insert(t, ("%.3f %s"):format(GetTime(), ok and msg or fmt))
+    while #t > TRACE_MAX do table.remove(t, 1) end
+end
+
+-- "13=item(L) 14=item" for the trinket slots, plus what's on the cursor.
+function ns:TraceGear()
+    local parts = {}
+    for _, slot in ipairs({ 13, 14 }) do
+        local id = GetInventoryItemID("player", slot)
+        parts[#parts + 1] = ("%d=%s%s"):format(slot, tostring(id), IsInventoryItemLocked(slot) and "(L)" or "")
+    end
+    local kind, id = GetCursorInfo()
+    if kind then parts[#parts + 1] = ("cursor=%s:%s"):format(tostring(kind), tostring(id)) end
+    return table.concat(parts, " ")
+end
+
 ---------------------------------------------------------------------------
 -- Events: multiple handlers per event, registered by module.
 ---------------------------------------------------------------------------
@@ -213,6 +236,7 @@ local HELP = {
     "/ta rules on|off  -  turn automatic rule swaps on or off",
     "/ta bar  -  show or hide the Armory Bar;  /ta bar lock|unlock",
     "/ta status  -  show which rule is active and what is queued",
+    "/ta trace  -  record gear-swap details to saved variables (on/off; /ta trace clear)",
 }
 
 SLASH_TREPARMORY1 = "/treparmory"
@@ -269,6 +293,21 @@ SlashCmdList.TREPARMORY = function(msg)
         ns.Rules:PrintStatus()
     elseif cmd == "bankframe" then
         ns:Print("Bank panel is attached to: %s", ns.BankPanel.hostName or "nothing (floating)")
+    elseif cmd == "trace" then
+        local arg = rest:lower()
+        if arg == "clear" then
+            if ns.char.trace then ns.char.trace = {} end
+            ns:Print("Trace log cleared.")
+        elseif ns.char.trace and arg ~= "on" then
+            ns:Print("Trace off (%d lines kept until /ta trace on or clear).", #ns.char.trace)
+            ns.char.traceOff = ns.char.trace
+            ns.char.trace = nil
+        else
+            ns.char.trace = ns.char.trace or {}
+            ns.char.traceOff = nil
+            ns:Print("Trace on. Reproduce the problem, then /reload so the log is saved.")
+            ns:Trace("trace on: %s", ns:TraceGear())
+        end
     elseif cmd == "debug" then
         ns.debug = not ns.debug
         ns:Print("Debug %s.", ns.debug and "on" or "off")
@@ -276,3 +315,36 @@ SlashCmdList.TREPARMORY = function(msg)
         for _, line in ipairs(HELP) do ns:Print(line) end
     end
 end
+
+---------------------------------------------------------------------------
+-- Trace listeners (cheap no-ops unless /ta trace is on)
+---------------------------------------------------------------------------
+local function safe(v)
+    if issecretvalue and issecretvalue(v) then return "<secret>" end
+    return tostring(v)
+end
+ns:On("PLAYER_MOUNT_DISPLAY_CHANGED", function()
+    ns:Trace("MOUNT_DISPLAY_CHANGED mounted=%s %s", tostring(IsMounted()), ns:TraceGear())
+end)
+ns:On("ITEM_LOCK_CHANGED", function(_, bagOrSlot, slot)
+    if not (ns.char and ns.char.trace) then return end
+    if slot then
+        local info = C_Container.GetContainerItemInfo(bagOrSlot, slot)
+        ns:Trace("ITEM_LOCK_CHANGED bag %s/%s item=%s locked=%s", safe(bagOrSlot), safe(slot),
+            info and tostring(info.itemID) or "nil", info and tostring(info.isLocked) or "nil")
+    else
+        ns:Trace("ITEM_LOCK_CHANGED inv %s item=%s locked=%s", safe(bagOrSlot),
+            tostring(GetInventoryItemID("player", bagOrSlot)), tostring(IsInventoryItemLocked(bagOrSlot)))
+    end
+end)
+ns:On("PLAYER_EQUIPMENT_CHANGED", function(_, slot)
+    if slot == 13 or slot == 14 or slot == 16 or slot == 17 then
+        ns:Trace("PLAYER_EQUIPMENT_CHANGED slot %s -> %s", safe(slot), tostring(GetInventoryItemID("player", slot)))
+    end
+end)
+ns:On("EQUIPMENT_SWAP_PENDING", function(_, setID)
+    ns:Trace("EQUIPMENT_SWAP_PENDING set=%s %s", safe(setID), ns:TraceGear())
+end)
+ns:On("UI_ERROR_MESSAGE", function(_, errType, msg)
+    ns:Trace("UI_ERROR %s: %s", safe(errType), safe(msg))
+end)

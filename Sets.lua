@@ -7,6 +7,9 @@ local Sets = {}
 ns.Sets = Sets
 
 local MAX_EQUIP_RETRIES = 5
+local SWAP_TIMEOUT = 3   -- seconds; give up waiting for EQUIPMENT_SWAP_FINISHED after this
+local SETTLE_POLL = 0.1  -- after the finish event, check this often whether the gear has landed
+local SETTLE_MAX = 20    -- ...for up to 2 seconds
 
 ---------------------------------------------------------------------------
 -- Queries
@@ -93,6 +96,43 @@ function Sets:Reconcile()
 end
 
 ---------------------------------------------------------------------------
+-- Swap tracking. UseEquipmentSet moves items over the next few frames, and
+-- they're locked until it finishes. Anything else that picks those items up in
+-- the meantime (a trinket rule putting the old trinket back, say) makes both
+-- moves fail and leaves the icons greyed out. Single-item swaps wait for this.
+---------------------------------------------------------------------------
+local swapToken = nil
+local afterSwap = {}
+
+function Sets:IsSwapping() return swapToken ~= nil end
+
+-- Run fn once the swap TrepArmory started has finished (now, if there isn't one).
+function Sets:AfterSwap(fn)
+    if swapToken then table.insert(afterSwap, fn) else fn() end
+end
+
+local function finishSwap()
+    swapToken = nil
+    local list = afterSwap
+    afterSwap = {}
+    for _, fn in ipairs(list) do
+        local ok, err = pcall(fn)
+        if not ok then geterrorhandler()(err) end
+    end
+end
+
+local function beginSwap()
+    local token = {}
+    swapToken = token
+    C_Timer.After(SWAP_TIMEOUT, function()
+        if swapToken == token then   -- the finish event never came
+            ns:Trace("Sets: swap timed out waiting for EQUIPMENT_SWAP_FINISHED")
+            finishSwap()
+        end
+    end)
+end
+
+---------------------------------------------------------------------------
 -- Equipping
 ---------------------------------------------------------------------------
 local function tryEquip(setID, reason, attempt)
@@ -100,6 +140,7 @@ local function tryEquip(setID, reason, attempt)
     local name = Sets:GetName(setID)
 
     if Sets:IsEquipped(setID) then
+        ns:Trace("Sets: '%s' already equipped (%s)", name, reason or "?")
         -- Gear already matches, so the swap event may not fire; run set hooks ourselves.
         ns:Fire("SET_EQUIPPED", setID)
         return
@@ -107,6 +148,7 @@ local function tryEquip(setID, reason, attempt)
 
     -- Same guard Blizzard's own EquipmentManager_EquipSet uses.
     if C_EquipmentSet.EquipmentSetContainsLockedItems(setID) or UnitCastingInfo("player") then
+        ns:Trace("Sets: '%s' has locked items or casting, attempt %d", name, attempt)
         if attempt < MAX_EQUIP_RETRIES then
             C_Timer.After(1, function() tryEquip(setID, reason, attempt + 1) end)
         else
@@ -116,7 +158,12 @@ local function tryEquip(setID, reason, attempt)
     end
 
     ns:Debug("Equipping '%s' (%s).", name, reason or "?")
-    C_EquipmentSet.UseEquipmentSet(setID)
+    beginSwap()
+    ns:Trace("Sets: UseEquipmentSet('%s') (%s) before: %s", name, reason or "?", ns:TraceGear())
+    local ok = C_EquipmentSet.UseEquipmentSet(setID)
+    ns:Trace("Sets: UseEquipmentSet returned %s, swapping=%s, after: %s", tostring(ok), tostring(swapToken ~= nil),
+        ns:TraceGear())
+    if not ok then finishSwap() end
     ns:Announce("Equipped |cffffd100%s|r%s.", name, reason and (" (" .. reason .. ")") or "")
 end
 
@@ -135,9 +182,38 @@ end
 
 -- Fires for every Equipment Manager swap: the character pane, /equipset,
 -- action-bar set buttons, and TrepArmory itself.
-ns:On("EQUIPMENT_SWAP_FINISHED", function(_, result, setID)
+--
+-- On WoW: Forever this event arrives ~50-130 ms after UseEquipmentSet, but the
+-- items only move 100-500 ms later, and the move is a server-side swap with no
+-- item locks the addon can see. Anything that touches those slots in between
+-- gets undone when the set's swap lands (seen in a /ta trace, Dec 5). So the
+-- swap counts as done only once the set shows as equipped (or 2 s pass).
+local function settled(setID, result)
+    ns:Trace("Sets: swap settled (set=%s) %s", tostring(setID), ns:TraceGear())
+    swapToken = nil
     if result and setID then ns:Fire("SET_EQUIPPED", setID) end
+    finishSwap()
     ns:Fire("SETS_CHANGED")
+end
+
+ns:On("EQUIPMENT_SWAP_FINISHED", function(_, result, setID)
+    ns:Trace("EQUIPMENT_SWAP_FINISHED result=%s set=%s ours=%s %s", tostring(result), tostring(setID),
+        tostring(swapToken ~= nil), ns:TraceGear())
+    if not (result and setID) then settled(setID, result); return end
+    local token = {}
+    swapToken = token   -- also holds single-item swaps back during a swap we didn't start
+    local polls = 0
+    local function check()
+        if swapToken ~= token then return end   -- a newer swap took over
+        polls = polls + 1
+        if Sets:IsEquipped(setID) or polls > SETTLE_MAX then
+            if polls > SETTLE_MAX then ns:Trace("Sets: set %s never showed as equipped; carrying on", tostring(setID)) end
+            settled(setID, result)
+        else
+            C_Timer.After(SETTLE_POLL, check)
+        end
+    end
+    check()
 end)
 
 ns:On("EQUIPMENT_SETS_CHANGED", function() Sets:Reconcile() end)

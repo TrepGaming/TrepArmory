@@ -18,8 +18,8 @@ local state = {
     returnSetID = nil,    -- set worn before the first whole-set rule took over
     returnSetName = nil,
     partial = {           -- trinket / weapon channels
-        trinket = { activeRuleID = nil, returnItems = nil },
-        weapon  = { activeRuleID = nil, returnItems = nil },
+        trinket = { activeRuleID = nil, returnItems = nil, gen = 0 },
+        weapon  = { activeRuleID = nil, returnItems = nil, gen = 0 },
     },
 }
 Rules.state = state
@@ -187,6 +187,14 @@ function Rules:FindMatch(action)
     end
 end
 
+-- Each change on a channel bumps its generation; swaps started for an older
+-- generation stop instead of landing late (e.g. the carrot after you dismounted).
+local function newGen(ch)
+    ch.gen = (ch.gen or 0) + 1
+    local gen = ch.gen
+    return function() return ch.gen == gen end
+end
+
 -- Trinket / weapon channel. returnItems holds what was in the slots before the
 -- first rule of this kind took over.
 local function evaluatePartial(kind)
@@ -210,21 +218,35 @@ local function evaluatePartial(kind)
             end
         end
         ch.plan = ns.ItemSets:Plan(set)
+        ns:Trace("Rules: %s rule '%s' starts: %s", kind, match.name, ns:TraceGear())
         ns:Announce("Equipping |cffffd100%s|r (%s).", set.name, match.name)
-        ns.Gear:EquipMany(plan, set.name)
+        ns.Gear:EquipMany(plan, set.name, nil, newGen(ch))
     elseif ch.activeRuleID or reapply then
+        local held = ch.plan
+        local current = newGen(ch)
         ch.activeRuleID, ch.plan = nil, nil
         local back = ch.returnItems
         ch.returnItems = nil
+        ns:Trace("Rules: %s rule ended; swapping=%s %s", kind, tostring(ns.Sets:IsSwapping()), ns:TraceGear())
         if back and ns.db.options.restorePrevious then
-            local plan = {}
-            for slot, itemID in pairs(back) do
-                if itemID and GetInventoryItemID("player", slot) ~= itemID then plan[slot] = itemID end
-            end
-            if next(plan) then
-                ns:Announce("Putting your %s back.", ns.ItemSets.KINDS[kind].label:lower())
-                ns.Gear:EquipMany(plan, "Restore")
-            end
+            -- A set rule may have just started a swap in this same pass (dismounting
+            -- into a "not mounted" set). Wait for it, then only put back slots that
+            -- still hold the rule's item: if the set changed a slot, its item stays.
+            ns.Sets:AfterSwap(function()
+                if not current() then return end   -- a rule took over again meanwhile
+                local plan = {}
+                for slot, itemID in pairs(back) do
+                    local worn = GetInventoryItemID("player", slot)
+                    local stillHeld = not held or (held[slot] ~= nil and worn == held[slot])
+                    if itemID and worn ~= itemID and stillHeld then plan[slot] = itemID end
+                end
+                ns:Trace("Rules: %s restore check: %s, %d slot(s) to put back", kind, ns:TraceGear(),
+                    (function() local n = 0; for _ in pairs(plan) do n = n + 1 end; return n end)())
+                if next(plan) then
+                    ns:Announce("Putting your %s back.", ns.ItemSets.KINDS[kind].label:lower())
+                    ns.Gear:EquipMany(plan, "Restore", held, current)
+                end
+            end)
         end
     else
         return false
@@ -236,8 +258,13 @@ end
 -- the new set's items as the ones to go back to, and put the rule's items on again.
 ns:RegisterCallback("SET_EQUIPPED", function()
     if not (ns.db and ns.db.options.rulesEnabled) then return end
-    for _, ch in pairs(state.partial) do
-        if ch.activeRuleID and ch.plan then
+    for kind, ch in pairs(state.partial) do
+        -- The swap can finish in the same pass that ended this rule (dismounting into
+        -- a "not mounted" set): only put the rule's items back if it still applies.
+        local match = ch.activeRuleID and Rules:FindMatch(kind)
+        if ch.activeRuleID and not (match and match.id == ch.activeRuleID) then
+            ns:Trace("SET_EQUIPPED: %s rule %s no longer matches; not re-applying", kind, tostring(ch.activeRuleID))
+        elseif ch.activeRuleID and ch.plan then
             local redo = {}
             for slot, itemID in pairs(ch.plan) do
                 local worn = GetInventoryItemID("player", slot)
@@ -246,7 +273,11 @@ ns:RegisterCallback("SET_EQUIPPED", function()
                     redo[slot] = itemID
                 end
             end
-            if next(redo) then ns.Gear:EquipMany(redo, "Re-apply") end
+            if next(redo) then
+                ns:Trace("SET_EQUIPPED: re-applying %s rule items: %s", kind, ns:TraceGear())
+                local gen = ch.gen
+                ns.Gear:EquipMany(redo, "Re-apply", nil, function() return ch.gen == gen and ch.activeRuleID ~= nil end)
+            end
         end
     end
 end)
@@ -279,10 +310,12 @@ function Rules:EvaluateSet()
             state.returnSetName = ns.Sets:GetName(state.returnSetID)
         end
         state.activeRuleID = matchID
+        ns:Trace("Rules: set rule '%s' starts", match.name)
         local setID = ns.Sets:Resolve(match.setID, match.setName)
         ns.Sets:Equip(setID, match.name)
     elseif state.activeRuleID or reapply then
         state.activeRuleID = nil
+        ns:Trace("Rules: set rule ended; return set %s", tostring(state.returnSetName))
         local back = ns.Sets:Resolve(state.returnSetID, state.returnSetName)
         state.returnSetID, state.returnSetName = nil, nil
         if back and ns.db.options.restorePrevious then
@@ -330,6 +363,7 @@ local TRIGGER_EVENTS = {
     "PLAYER_MOUNT_DISPLAY_CHANGED", "PLAYER_UPDATE_RESTING", "GROUP_ROSTER_UPDATE",
     "UPDATE_SHAPESHIFT_FORM", "ACTIVE_TALENT_GROUP_CHANGED",
     "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
+    "PLAYER_CONTROL_LOST", "PLAYER_CONTROL_GAINED",   -- flight path start / end
 }
 for _, event in ipairs(TRIGGER_EVENTS) do
     ns:On(event, function() Rules:RequestEvaluate() end)
