@@ -1185,6 +1185,8 @@ EB._scripts.OnEnter(EB)
 check(GameTooltip._anchor == "ANCHOR_RIGHT", "vertical bar on the left half: tooltips to the right")
 
 -- Lists and tooltips open to the right (reading direction) unless there's no room; up or down by screen half.
+check(o.compareTooltips == false, "\"Equipped\" comparison tooltips are off by default")
+o.compareTooltips = true
 local fl, tips = TrepArmoryBarFlyout, GameTooltip.shoppingTooltips
 -- Hover the bar button, then the first item in its list (comparisons only show for list items).
 local function hoverSlot(buttonOnly)
@@ -1234,7 +1236,7 @@ check(s1[1] == "BOTTOMRIGHT" and s1[2] == GameTooltip and s1[3] == "BOTTOMLEFT" 
 -- "Equipped" comparison tooltips can be turned off
 ns.UI:Open("settings", "armorybar")
 ns.ArmoryBar.OptionsPanel.compare._scripts.OnClick(ns.ArmoryBar.OptionsPanel.compare)
-check(o.compareTooltips == false, "setting turns comparison tooltips off")
+check(o.compareTooltips == false, "setting turns comparison tooltips off again")
 hoverSlot()
 check(tips[1]._hidden and tips[2]._hidden, "with it off, comparison tooltips beside a list are hidden")
 o.compareTooltips = true

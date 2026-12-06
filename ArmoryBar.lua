@@ -174,7 +174,7 @@ local function hideFlyout()
     GameTooltip_Hide()
 end
 
-local function compareWanted() return opts().compareTooltips ~= false end
+local function compareWanted() return opts().compareTooltips == true end
 
 -- The game puts the item comparison tooltips on whichever side of the tooltip has
 -- more room. Place them ourselves beside the item's tooltip. They're hidden for
@@ -1000,7 +1000,7 @@ function panel:Refresh()
     self.locked:SetChecked(o.locked)
     self.offhand:SetChecked(o.alwaysOffhand)
     self.settingsBtn:SetChecked(o.settingsButton)
-    self.compare:SetChecked(o.compareTooltips ~= false)
+    self.compare:SetChecked(o.compareTooltips == true)
     local vertical = Bar:IsVertical()
     self.horizontal:SetChecked(not vertical)
     self.vertical:SetChecked(vertical)

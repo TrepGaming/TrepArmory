@@ -34,7 +34,7 @@ local ACCOUNT_DEFAULTS = {
             perLine = 0,            -- buttons per row (horizontal) or column (vertical); 0 = all in one line
             alwaysOffhand = false,  -- otherwise hidden while wielding a two-hander
             settingsButton = true,  -- gear button left of the sets button, opens TrepArmory
-            compareTooltips = true, -- "Equipped" comparison tooltips beside the lists' item tooltips
+            compareTooltips = false, -- "Equipped" comparison tooltips beside the lists' item tooltips (off by default)
             -- slots on the bar (false = removed); trinkets and weapons by default
             slots = { [13] = true, [14] = true, [16] = true, [17] = true },
             point = nil,            -- { point, relativePoint, x, y } once dragged
