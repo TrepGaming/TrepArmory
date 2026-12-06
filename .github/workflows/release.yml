@@ -1,0 +1,32 @@
+# Publishes a GitHub Release with the download zip whenever the version in the .toc changes.
+# The release creates the v<version> tag, which the CurseForge webhook packages.
+# To release a new version: bump "## Version:" in TrepArmory.toc and push to main.
+name: Release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  TOC: TrepArmory.toc
+  FOLDER: TrepArmory
+  ZIP: TrepArmory.zip
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read version
+        id: v
+        run: echo "tag=v$(grep -m1 '^## Version:' "$TOC" | awk '{print $3}' | tr -d '\r')" >> "$GITHUB_OUTPUT"
+      - name: Build and publish (skipped if this version is already released)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "$TAG already released"; exit 0; fi
+          git archive --format=zip --prefix="$FOLDER/" -o "$ZIP" HEAD -- . \
+            ':!README.md' ':!HISTORY.md' ':!.github' ':!.gitignore' ':!.pkgmeta' ':!tests' ':!.luacheckrc'
+          gh release create "$TAG" "$ZIP" --target "$GITHUB_SHA" \
+            --title "$FOLDER $TAG" --notes-file CHANGELOG.md
