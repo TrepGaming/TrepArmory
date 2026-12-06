@@ -14,6 +14,7 @@ local _, ns = ...
 local BankPanel = {}
 ns.BankPanel = BankPanel
 local W = ns.W
+local C = W.C
 
 local WIDTH = 350
 local ROW_HEIGHT = 30
@@ -123,19 +124,19 @@ end
 ---------------------------------------------------------------------------
 local function buildRow(parent)
     local row = CreateFrame("Frame", nil, parent)
-    row:SetSize(WIDTH - 36, ROW_HEIGHT - 2)
+    row:SetSize(WIDTH - 44, ROW_HEIGHT - 2)
     W.RowBackground(row)
 
-    row.icon = row:CreateTexture(nil, "ARTWORK")
-    row.icon:SetSize(22, 22)
-    row.icon:SetPoint("LEFT", 3, 0)
+    row.iconFrame = W.IconSlot(CreateFrame("Frame", nil, row), 24)
+    row.iconFrame:SetPoint("LEFT", 2, 0)
+    row.icon = row.iconFrame.icon
 
     row.name = W.Label(row, "", "GameFontNormalSmall")
-    row.name:SetPoint("TOPLEFT", row.icon, "TOPRIGHT", 6, 1)
-    row.name:SetWidth(110)
+    row.name:SetPoint("TOPLEFT", row.iconFrame, "TOPRIGHT", 6, 0)
+    row.name:SetWidth(104)
     row.name:SetWordWrap(false)
     row.counts = W.Label(row, "", "GameFontHighlightSmall")
-    row.counts:SetPoint("BOTTOMLEFT", row.icon, "BOTTOMRIGHT", 6, -1)
+    row.counts:SetPoint("BOTTOMLEFT", row.iconFrame, "BOTTOMRIGHT", 6, 0)
 
     row.toBags = W.Button(row, "To Bags", 58, function() ns.Bank:Withdraw(row.setID) end)
     row.toBags:SetHeight(20)
@@ -154,16 +155,26 @@ end
 
 function BankPanel:Build()
     if panel then return end
-    panel = CreateFrame("Frame", "TrepArmoryBankPanel", UIParent, "BasicFrameTemplateWithInset")
+    panel = CreateFrame("Frame", "TrepArmoryBankPanel", UIParent, "BackdropTemplate")
     panel:SetWidth(WIDTH)
     panel:SetClampedToScreen(true)
     panel:EnableMouse(true)
     panel:RegisterForDrag("LeftButton")
-    panel.TitleText:SetText("TrepArmory")
+    W.Window(panel)
     panel:Hide()
-    ns.Skin:Apply("Shell", panel)
+
+    panel.title = W.Label(panel, C.accent .. "TrepArmory|r", "GameFontNormal")
+    panel.title:SetPoint("TOPLEFT", 14, -11)
+    panel.CloseButton = CreateFrame("Button", nil, panel, "UIPanelCloseButton")
+    panel.CloseButton:SetSize(26, 26)
+    panel.CloseButton:SetPoint("TOPRIGHT", -3, -3)
+    panel.CloseButton:SetScript("OnClick", function() panel:Hide() end)
     ns.Skin:Apply("CloseButton", panel.CloseButton)
-    ns.Skin:Apply("Font", panel.TitleText)
+    panel.lock = W.LockButton(panel, function() return not opts().unlocked end, function(locked)
+        opts().unlocked = not locked
+        ns:Fire("BANKPANEL_CHANGED")
+    end, "Bank panel")
+    panel.lock:SetPoint("RIGHT", panel.CloseButton, "LEFT", -2, 0)
 
     panel:SetScript("OnDragStart", function(f)
         if opts().unlocked then f:StartMoving() end
@@ -180,12 +191,12 @@ function BankPanel:Build()
     end)
 
     panel.unlockHint = W.Label(panel, "Unlocked: drag to move", "GameFontDisableSmall")
-    panel.unlockHint:SetPoint("BOTTOM", 0, 6)
+    panel.unlockHint:SetPoint("BOTTOM", 0, 9)
 
-    panel.scroll = W.ScrollArea(panel, WIDTH - 36, ROW_HEIGHT)
-    panel.scroll:SetPoint("TOPLEFT", 10, -28)
+    panel.scroll = W.ScrollArea(panel, WIDTH - 44, ROW_HEIGHT)
+    panel.scroll:SetPoint("TOPLEFT", 12, -32)
     panel.empty = W.Label(panel, "No Equipment Manager sets.", "GameFontDisableSmall")
-    panel.empty:SetPoint("TOP", 0, -36)
+    panel.empty:SetPoint("TOP", 0, -40)
     panel.rows = {}
 end
 
@@ -216,7 +227,8 @@ function BankPanel:Refresh()
     local visible = math.max(1, math.min(#sets, MAX_VISIBLE_ROWS))
     content:SetHeight(math.max(1, #sets * ROW_HEIGHT))
     panel.scroll:SetHeight(visible * ROW_HEIGHT)
-    panel:SetHeight(28 + visible * ROW_HEIGHT + (opts().unlocked and 24 or 10))
+    panel:SetHeight(34 + visible * ROW_HEIGHT + (opts().unlocked and 26 or 12))
+    panel.lock:Refresh()
     panel.empty:SetShown(#sets == 0)
 end
 
@@ -263,32 +275,27 @@ for _, msg in ipairs({ "SETS_CHANGED", "BANK_JOB_CHANGED" }) do
 end
 
 ---------------------------------------------------------------------------
--- Bank tab (settings)
+-- Settings → Bank tab
 ---------------------------------------------------------------------------
 local optionsPanel = {}
 BankPanel.OptionsPanel = optionsPanel
 
-function optionsPanel:Build(parent)
-    local p = CreateFrame("Frame", nil, parent)
-    p:SetAllPoints()
+function optionsPanel:Build(p)
     self.frame = p
     local changed = function() ns:Fire("BANKPANEL_CHANGED"); self:Refresh() end
 
-    local head = W.Label(p, "Bank panel", "GameFontNormal")
-    head:SetPoint("TOPLEFT", 14, -10)
-    local intro = W.Label(p, "Opens beside your bank window with Equip, To Bank and To Bags for each set.",
-        "GameFontDisableSmall")
-    intro:SetPoint("TOPLEFT", 14, -28)
-    intro:SetWidth(620)
-
+    -- Left column: the panel beside the bank window
+    local y = 0
+    local function place(w, h, x) w:SetPoint("TOPLEFT", x or 0, y); y = y - (h or 26) end
+    place(W.Header(p, "Bank panel"), 20)
     self.enabled = W.Check(p, "Show the panel when the bank opens", function(v)
         opts().enabled = v and true or false; changed()
-    end)
-    self.enabled:SetPoint("TOPLEFT", 14, -50)
+    end, "A small panel beside your bank window with Equip, To Bank and To Bags for each set.")
+    place(self.enabled, 30)
 
-    local posLabel = W.Label(p, "Position", "GameFontHighlightSmall")
-    posLabel:SetPoint("TOPLEFT", 20, -88)
-    self.position = W.Dropdown(p, 160, "Right Top", function(_, root)
+    local posLabel = W.Label(p, "Position", "GameFontHighlight")
+    place(posLabel, 0, 4)
+    self.position = W.Dropdown(p, 170, "Right Top", function(_, root)
         for _, pos in ipairs(BankPanel.POSITIONS) do
             if pos then
                 root:CreateRadio(pos[2],
@@ -305,28 +312,39 @@ function optionsPanel:Build(parent)
         end
     end)
     self.position:SetPoint("LEFT", posLabel, "RIGHT", 12, 0)
+    y = y - 22
     local posHint = W.Label(p, "Relative to the bank window: which side, then which end of that side.",
         "GameFontDisableSmall")
-    posHint:SetPoint("TOPLEFT", posLabel, "BOTTOMLEFT", 0, -12)
+    place(posHint, 26, 4)
 
     self.unlock = W.Check(p, "Unlock (drag the panel anywhere)", function(v)
         opts().unlocked = v and true or false; changed()
-    end)
-    self.unlock:SetPoint("TOPLEFT", 14, -136)
-    self.reset = W.Button(p, "Reset position", 110, function() opts().custom = nil; changed() end)
-    self.reset:SetPoint("TOPLEFT", 20, -166)
+    end, "Or use the key on the panel's title bar.")
+    place(self.unlock, 30)
+    self.reset = W.Button(p, "Reset position", 120, function() opts().custom = nil; changed() end)
+    place(self.reset, 30)
     self.note = W.Label(p, "", "GameFontDisableSmall")
-    self.note:SetPoint("TOPLEFT", self.reset, "BOTTOMLEFT", 0, -10)
-    self.note:SetWidth(600)
+    self.note:SetWidth(310)
+    place(self.note, 40)
 
-    local paneHead = W.Label(p, "Character pane", "GameFontNormal")
-    paneHead:SetPoint("TOPLEFT", 14, -250)
-    self.paneButtons = W.Check(p, "To Bank / From Bank under the Equipment Manager while the bank is open",
-        function(v)
-            ns.db.options.paneButtons = v and true or false
-            ns:Fire("CHARPANE_CHANGED")
-        end)
-    self.paneButtons:SetPoint("TOPLEFT", 14, -272)
+    -- Right column: the character pane, and how moves work
+    local col2 = 340
+    local head = W.Header(p, "Character pane")
+    head:SetPoint("TOPLEFT", col2, 0)
+    self.paneButtons = W.Check(p, "To Bank / From Bank on the Equipment Manager", function(v)
+        ns.db.options.paneButtons = v and true or false
+        ns:Fire("CHARPANE_CHANGED")
+    end, "Shown under Blizzard's Equip / Save buttons while the bank is open. They act on the set selected there.")
+    self.paneButtons:SetPoint("TOPLEFT", col2, -20)
+    local how = W.Header(p, "How moves work")
+    how:SetPoint("TOPLEFT", col2, -64)
+    local howText = W.Label(p, "To Bank moves a set's items from your bags into your character bank tabs. "
+        .. "Items you're wearing always stay on: pieces shared with your current gear are left on you, and if "
+        .. "you're wearing the whole set you're asked to equip another set first.\n\n"
+        .. "To Bags (From Bank) brings a set's banked items back to your bags. Moves stop if the bank closes or "
+        .. "combat starts.", "GameFontHighlightSmall")
+    howText:SetPoint("TOPLEFT", col2, -86)
+    howText:SetWidth(300)
 end
 
 function optionsPanel:Refresh()

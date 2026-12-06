@@ -266,7 +266,7 @@ function Bank:Move(setID, toBank)
 
     job = {
         setName = setName, toBank = toBank, queue = queue, moved = 0, failed = {}, reserved = {},
-        keptWorn = keptWorn, destBags = toBank and bankBags() or playerBags(),
+        keptWorn = keptWorn, total = #queue, destBags = toBank and bankBags() or playerBags(),
     }
     ns:Fire("BANK_JOB_CHANGED")
     if #queue == 0 then return finish() end
@@ -277,6 +277,11 @@ end
 function Bank:Deposit(setID) self:Move(setID, true) end
 function Bank:Withdraw(setID) self:Move(setID, false) end
 function Bank:IsBusy() return job ~= nil end
+-- While a move runs: items handled so far, items to move, and whether it's going to the bank.
+function Bank:Progress()
+    if not job then return nil end
+    return job.moved + #job.failed, job.total or 0, job.toBank
+end
 
 ---------------------------------------------------------------------------
 -- Events

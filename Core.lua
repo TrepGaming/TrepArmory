@@ -28,6 +28,10 @@ local ACCOUNT_DEFAULTS = {
             shown = true,
             locked = false,         -- starts unlocked (drag handle showing) in the middle of the screen
             scale = 1,
+            orientation = "horizontal", -- or "vertical"
+            buttonSize = 36,        -- pixels, before scale
+            spacing = 4,            -- pixels between buttons
+            perLine = 0,            -- buttons per row (horizontal) or column (vertical); 0 = all in one line
             alwaysOffhand = false,  -- otherwise hidden while wielding a two-hander
             settingsButton = true,  -- gear button left of the sets button, opens TrepArmory
             -- slots on the bar (false = removed); trinkets and weapons by default
@@ -227,7 +231,7 @@ end)
 local function trim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
 
 local HELP = {
-    "/ta  -  open or close the TrepArmory window",
+    "/ta  -  open or close the TrepArmory window;  /ta config  -  settings",
     "/ta equip <set>  -  equip an Equipment Manager set",
     "/ta deposit <set>  -  move a set's worn and bagged items into the bank (bank open)",
     "/ta withdraw <set>  -  move a set's items from the bank into your bags (bank open)",
@@ -248,6 +252,8 @@ SlashCmdList.TREPARMORY = function(msg)
 
     if cmd == "" then
         ns.UI:Toggle()
+    elseif cmd == "config" or cmd == "options" or cmd == "settings" then
+        ns.UI:Open("settings")
     elseif cmd == "equip" or cmd == "deposit" or cmd == "withdraw" then
         local setID = ns.Sets:FindID(rest)
         if not setID then

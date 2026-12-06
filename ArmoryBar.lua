@@ -1,30 +1,74 @@
 -- TrepArmory: Armory Bar
--- A small always-on bar. The first button (always present) pops out your
--- Equipment Manager sets on hover; click one to equip it. Each other button is
--- an equipment slot (trinkets and weapons by default; any slot can be added in
--- Options): it shows what's equipped there, clicking it uses the item (like
--- /use 13), and hovering pops out the other items in your bags that fit, click
--- one to equip it. The off-hand button only shows while your main hand isn't a
--- two-hander, unless "always show off-hand" is on.
+-- A small always-on bar. The sets button (always present) pops out your
+-- Equipment Manager sets on hover; click one to equip it. Each slot button
+-- (trinkets and weapons by default; any slot can be added in Settings) shows
+-- what's equipped there, clicking it uses the item (like /use 13), and hovering
+-- pops out the other items in your bags that fit; click one to equip it. The
+-- off-hand button only shows while your main hand isn't a two-hander, unless
+-- "always show off-hand" is on. Other addons can add buttons (see below).
 --
--- Unlocked, the bar gets a grip on its left edge to drag it by; locked, the
--- grip disappears. The bar can be scaled. Slot buttons are secure (so clicking
--- can use items), which means the bar's layout only changes out of combat.
+-- The bar runs horizontally or vertically, and can wrap into several rows or
+-- columns. Button size, spacing and scale are adjustable. Unlocked, it has a
+-- grip to drag it by (left edge, or top edge when vertical); locked, the grip
+-- disappears. Slot buttons are secure (so clicking can use items), which means
+-- the bar's layout only changes out of combat.
+--
+-- ===========================================================================
+-- For addon authors: TrepArmory.BarButtons (API version 1)
+-- ===========================================================================
+-- Put your own button on the Armory Bar. Buttons are not saved: register yours
+-- every session (at PLAYER_LOGIN or later is fine, before or after the bar is
+-- built).
+--
+--   local api = TrepArmory and TrepArmory.BarButtons
+--   if api and (api.apiVersion or 0) >= 1 then
+--       api:Add("MyAddon", {
+--           icon = "Interface\\Icons\\INV_Misc_QuestionMark",   -- required: texture path or file ID
+--           onClick = function(button, mouseButton) end,        -- required: "LeftButton" or "RightButton"
+--           tooltip = function(tooltip) tooltip:SetText("My addon") end,  -- fill GameTooltip;
+--                                                                -- TrepArmory sets the owner and shows it
+--           active = function() return false end,              -- true: highlight (glow) border
+--           desaturated = function() return false end,         -- true: grey the icon out
+--           label = function() return "12:34" end,             -- short text at the bottom of the icon;
+--                                                                -- "" or nil hides it
+--       })
+--   end
+--
+--   BarButtons.apiVersion       1
+--   BarButtons:Add(id, spec)    -> true. id is a unique string (your addon's name). Adding the same id
+--                               again replaces its spec and keeps its place. icon and onClick are
+--                               required (Add returns false plus a reason if they're missing); the rest
+--                               are optional. icon may also be a function returning a texture.
+--   BarButtons:Remove(id)       removes the button.
+--   BarButtons:Refresh(id)      re-reads icon, active, desaturated and label for that id; Refresh()
+--                               with no id refreshes all. Cheap and safe in combat: call it as often
+--                               as once a second.
+--
+-- Your buttons go after the equipment slot buttons, in the order you add them,
+-- at the bar's button size, and follow its show/hide, scale, orientation and
+-- lock. They're plain (non-secure) buttons. Adding or removing a button
+-- rearranges the bar, which waits until combat ends. Every call into your spec
+-- is protected: an error in it is reported once in chat and can't break the bar.
+-- ===========================================================================
 
 local _, ns = ...
 local Bar = {}
 ns.ArmoryBar = Bar
 local W = ns.W
 
-local BUTTON = 36
-local GAP = 4
 local PAD = 4
-local GRIP_WIDTH = 14
+local GRIP_THICKNESS = 14
 local FLYOUT_ROW = 28
 local FLYOUT_WIDTH = 230
 local DEFAULT_ICON = "Interface\\Icons\\INV_Chest_Plate16"
+local QUESTION_MARK = 134400
 
--- Display order on the bar, and labels for Options.
+Bar.SIZE_MIN, Bar.SIZE_MAX, Bar.SIZE_DEFAULT = 20, 64, 36
+Bar.SPACING_MIN, Bar.SPACING_MAX, Bar.SPACING_DEFAULT = 0, 16, 4
+Bar.SCALE_MIN, Bar.SCALE_MAX = 0.5, 2
+Bar.PERLINE_MAX = 24
+
+-- Display order on the bar, and labels for Settings.
 Bar.SLOTS = {
     { 13, "Trinket 1", "Trinket0Slot" }, { 14, "Trinket 2", "Trinket1Slot" },
     { 16, "Main Hand", "MainHandSlot" }, { 17, "Off Hand", "SecondaryHandSlot" },
@@ -42,9 +86,32 @@ local OFF_HAND, MAIN_HAND = 17, 16
 
 local bar, grip, flyout
 local armoryButton, settingsButton
+local panel = {}         -- Settings → Armory Bar (built at the bottom of this file)
+Bar.OptionsPanel = panel
 local slotButtons = {}   -- [invSlot] = button
 
 local function opts() return ns.db.options.armoryBar end
+
+local function clamp(v, lo, hi, default)
+    v = tonumber(v) or default
+    return math.max(lo, math.min(hi, v))
+end
+
+function Bar:ButtonSize()
+    return math.floor(clamp(opts().buttonSize, self.SIZE_MIN, self.SIZE_MAX, self.SIZE_DEFAULT) + 0.5)
+end
+function Bar:Spacing()
+    return math.floor(clamp(opts().spacing, self.SPACING_MIN, self.SPACING_MAX, self.SPACING_DEFAULT) + 0.5)
+end
+function Bar:Scale() return clamp(opts().scale, self.SCALE_MIN, self.SCALE_MAX, 1) end
+function Bar:IsVertical() return opts().orientation == "vertical" end
+function Bar:PerLine() return math.floor(clamp(opts().perLine, 0, self.PERLINE_MAX, 0)) end
+
+-- Layout settings back to their defaults (position, slots and the rest stay).
+function Bar:ResetLayout()
+    local o = opts()
+    o.orientation, o.buttonSize, o.spacing, o.perLine, o.scale = "horizontal", self.SIZE_DEFAULT, self.SPACING_DEFAULT, 0, 1
+end
 
 ---------------------------------------------------------------------------
 -- Items for a slot, and equipping one
@@ -55,27 +122,56 @@ function Bar:GetCandidates(invSlot) return ns.Gear:Candidates(invSlot) end
 function Bar:Equip(entry, invSlot) ns.Gear:EquipEntry(entry, invSlot) end
 
 ---------------------------------------------------------------------------
--- Flyout (shared by all bar buttons)
+-- Where things open: flyouts and tooltips go away from the screen edge the
+-- bar is nearest to.
 ---------------------------------------------------------------------------
-local function flyoutUp()
-    local _, y = bar:GetCenter()
-    return y and y < (UIParent:GetHeight() / 2)
+local function screenPos()
+    local x, y = bar:GetCenter()
+    local s = (bar:GetEffectiveScale() or 1) / (UIParent:GetEffectiveScale() or 1)
+    return (x or 0) * s, (y or 0) * s
 end
 
+-- Lower half of the screen: lists open upwards.
+local function flyoutUp()
+    local _, y = screenPos()
+    return y < (UIParent:GetHeight() / 2)
+end
+
+-- Vertical bar: lists open to the right, or to the left on the right half of the screen.
+local function sideOfBar()
+    local x = screenPos()
+    return x > (UIParent:GetWidth() / 2) and "LEFT" or "RIGHT"
+end
+
+-- Tooltip anchor for the bar's own buttons (settings, addon buttons).
+function Bar:TooltipAnchor()
+    if self:IsVertical() then return sideOfBar() == "LEFT" and "ANCHOR_LEFT" or "ANCHOR_RIGHT" end
+    return "ANCHOR_RIGHT"
+end
+
+---------------------------------------------------------------------------
+-- Flyout (shared by the sets and slot buttons)
+---------------------------------------------------------------------------
 local function hideFlyout()
     if flyout then flyout:Hide(); flyout.owner = nil end
     GameTooltip_Hide()
 end
 
--- Tooltips go beside the list, never over it: to its right, or to its left
--- when there isn't room on the right. Item comparisons show like a bag tooltip.
+-- Tooltips go beside the list, never over it: on the side away from the bar
+-- for a vertical bar, otherwise to its right, or to its left when there isn't
+-- room on the right. Item comparisons show like a bag tooltip.
 local function placeTooltip(anchorRow, fill)
     GameTooltip:SetOwner(flyout, "ANCHOR_NONE")
     GameTooltip:ClearAllPoints()
-    local right = flyout:GetRight() or 0
-    local roomRight = right * flyout:GetEffectiveScale() + 320 < UIParent:GetWidth() * UIParent:GetEffectiveScale()
+    local toRight
+    if flyout.side then
+        toRight = flyout.side == "RIGHT"
+    else
+        local right = flyout:GetRight() or 0
+        toRight = right * flyout:GetEffectiveScale() + 320 < UIParent:GetWidth() * UIParent:GetEffectiveScale()
+    end
     local vPoint = flyoutUp() and "BOTTOM" or "TOP"
-    if roomRight then
+    if toRight then
         GameTooltip:SetPoint(vPoint .. "LEFT", anchorRow or flyout, vPoint .. "RIGHT", anchorRow and (PAD + 4) or 4, 0)
     else
         GameTooltip:SetPoint(vPoint .. "RIGHT", anchorRow or flyout, vPoint .. "LEFT", anchorRow and -(PAD + 4) or -4, 0)
@@ -123,18 +219,24 @@ local function flyoutRow(i)
 end
 
 local function buildFlyout()
-    flyout = CreateFrame("Frame", "TrepArmoryBarFlyout", UIParent)
+    flyout = CreateFrame("Frame", "TrepArmoryBarFlyout", UIParent, "BackdropTemplate")
     flyout:SetFrameStrata("DIALOG")
     flyout:SetClampedToScreen(true)
     flyout:EnableMouse(true)
-    flyout.bg = flyout:CreateTexture(nil, "BACKGROUND")
-    flyout.bg:SetAllPoints()
-    flyout.bg:SetColorTexture(0, 0, 0, 0.85)
+    if W.IsForever() then
+        flyout:SetBackdrop(W.INSET_BACKDROP)
+        flyout:SetBackdropColor(0.03, 0.03, 0.03, 0.95)
+        flyout:SetBackdropBorderColor(1, 0.82, 0.2, 0.9)
+    else
+        flyout.bg = flyout:CreateTexture(nil, "BACKGROUND")
+        flyout.bg:SetAllPoints()
+        flyout.bg:SetColorTexture(0, 0, 0, 0.85)
+        ns.Skin:Apply("Panel", flyout)
+    end
     flyout.empty = W.Label(flyout, "", "GameFontDisableSmall")
     flyout.empty:SetPoint("CENTER")
     flyout.buttons = {}
     flyout:Hide()
-    ns.Skin:Apply("Panel", flyout)
 
     -- Close shortly after the mouse leaves both the bar button and the list.
     local away = 0
@@ -157,9 +259,10 @@ local function showFlyout(owner, getEntries, emptyText, ownerTooltip)
     local n = #entries
     flyout:SetScale(bar:GetEffectiveScale() / UIParent:GetEffectiveScale())
     local up = flyoutUp()
+    flyout.side = Bar:IsVertical() and sideOfBar() or false   -- false, not nil: horizontal bar
     for i, e in ipairs(entries) do
         local b = flyoutRow(i)
-        b.icon:SetTexture(e.icon or 134400)   -- 134400 = question mark
+        b.icon:SetTexture(e.icon or QUESTION_MARK)
         local r, g, bl = 0.15, 0.15, 0.15
         local tr, tg, tb = 1, 1, 1
         if e.quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[e.quality] then
@@ -172,7 +275,7 @@ local function showFlyout(owner, getEntries, emptyText, ownerTooltip)
         b.text:SetTextColor(tr, tg, tb)
         b.tooltip, b.onClick = e.tooltip, e.onClick
         b:ClearAllPoints()
-        -- first entry sits next to the bar; the list grows away from it
+        -- first entry sits next to the bar button; the list grows away from it
         if up then
             b:SetPoint("BOTTOMLEFT", PAD, PAD + (i - 1) * (FLYOUT_ROW + 2))
         else
@@ -185,10 +288,17 @@ local function showFlyout(owner, getEntries, emptyText, ownerTooltip)
     local rows = math.max(1, n)
     flyout:SetSize(FLYOUT_WIDTH, PAD * 2 + rows * FLYOUT_ROW + (rows - 1) * 2)
     flyout:ClearAllPoints()
-    if up then
-        flyout:SetPoint("BOTTOMLEFT", owner, "TOPLEFT", 0, GAP)
+    local gap = PAD + 2   -- clear of the bar's own edge
+    if flyout.side == "RIGHT" then
+        if up then flyout:SetPoint("BOTTOMLEFT", owner, "BOTTOMRIGHT", gap, 0)
+        else flyout:SetPoint("TOPLEFT", owner, "TOPRIGHT", gap, 0) end
+    elseif flyout.side == "LEFT" then
+        if up then flyout:SetPoint("BOTTOMRIGHT", owner, "BOTTOMLEFT", -gap, 0)
+        else flyout:SetPoint("TOPRIGHT", owner, "TOPLEFT", -gap, 0) end
+    elseif up then
+        flyout:SetPoint("BOTTOMLEFT", owner, "TOPLEFT", 0, gap)
     else
-        flyout:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -GAP)
+        flyout:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -gap)
     end
     flyout:Show()
     if ownerTooltip then placeTooltip(nil, ownerTooltip) else GameTooltip_Hide() end
@@ -235,32 +345,31 @@ end
 -- Re-list the open flyout after gear or bags change (e.g. right after a swap).
 function Bar:RefreshFlyout()
     if flyout and flyout:IsShown() and flyout.owner then
-        showFlyout(flyout.owner, flyout.getEntries, flyout.emptyText)
+        showFlyout(flyout.owner, flyout.getEntries, flyout.emptyText, flyout.ownerTooltip)
     end
 end
 
 ---------------------------------------------------------------------------
 -- Buttons
 ---------------------------------------------------------------------------
+-- The look shared by every bar button, including other addons' buttons.
 local function decorate(b)
-    b:SetSize(BUTTON, BUTTON)
-    b.border = b:CreateTexture(nil, "BACKGROUND")
-    b.border:SetAllPoints()
-    b.border:SetColorTexture(0.15, 0.15, 0.15, 1)
-    b.icon = b:CreateTexture(nil, "ARTWORK")
-    b.icon:SetPoint("TOPLEFT", 1, -1)
-    b.icon:SetPoint("BOTTOMRIGHT", -1, 1)
-    b.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-    local hl = b:CreateTexture(nil, "HIGHLIGHT")
-    hl:SetAllPoints(b.icon)
-    hl:SetColorTexture(1, 1, 1, 0.2)
-    ns.Skin:Apply("SquareIcon", b.icon, b)
+    W.IconSlot(b, Bar:ButtonSize())
+end
+
+-- A tooltip from one of the bar's own buttons. Closes any open list first, so
+-- the list closing a moment later can't hide this tooltip.
+local function barTooltip(owner, fill)
+    hideFlyout()
+    GameTooltip:SetOwner(owner, Bar:TooltipAnchor())
+    fill(GameTooltip)
+    GameTooltip:Show()
 end
 
 local function createArmoryButton()
     local b = CreateFrame("Button", "TrepArmoryBarSets", bar)
     decorate(b)
-    b:SetScript("OnClick", function() ns.UI:Open(1) end)
+    b:SetScript("OnClick", function() ns.UI:Open("sets") end)
     return b
 end
 
@@ -301,7 +410,7 @@ local function updateSlotButton(b)
     b.icon:SetDesaturated(GetInventoryItemID("player", invSlot) == nil)
     local q = GetInventoryItemQuality("player", invSlot)
     local c = q and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[q]
-    if c then b.border:SetColorTexture(c.r, c.g, c.b, 1) else b.border:SetColorTexture(0.15, 0.15, 0.15, 1) end
+    if c then W.SetIconBorder(b, c.r, c.g, c.b) else W.SetIconBorder(b) end
     local start, duration, enable = GetInventoryItemCooldown("player", invSlot)
     pcall(function()
         if enable and enable ~= 0 and duration and duration > 0 then
@@ -310,6 +419,171 @@ local function updateSlotButton(b)
             b.cooldown:Clear()
         end
     end)
+end
+
+---------------------------------------------------------------------------
+-- Other addons' buttons (TrepArmory.BarButtons; documented at the top)
+---------------------------------------------------------------------------
+local external = {
+    order = {},     -- ids, in the order they were added
+    specs = {},     -- [id] = spec
+    buttons = {},   -- [id] = button (kept after Remove, reused if the id comes back)
+    errors = {},    -- [id .. field] = true once reported
+}
+Bar.external = external
+
+local function reportError(id, field, err)
+    local key = id .. "\0" .. field
+    if external.errors[key] then return end
+    external.errors[key] = true
+    ns:Print("|cffff8040The Armory Bar button from '%s' raised an error in %s():|r %s", id, field, tostring(err))
+end
+
+-- Call spec[field](...) safely. Returns ok, result (ok is nil when there's no such function).
+local function callSpec(id, field, ...)
+    local spec = external.specs[id]
+    local fn = spec and spec[field]
+    if type(fn) ~= "function" then return nil end
+    local ok, result = pcall(fn, ...)
+    if not ok then
+        reportError(id, field, result)
+        return false
+    end
+    return true, result
+end
+
+-- Re-read icon, glow, desaturation and label. Never moves anything, so it's safe in combat.
+local function refreshExternal(id)
+    local b, spec = external.buttons[id], external.specs[id]
+    if not (b and spec) then return end
+    local icon = spec.icon
+    if type(icon) == "function" then
+        local ok, v = callSpec(id, "icon")
+        icon = ok and v or nil
+    end
+    icon = icon or QUESTION_MARK
+    if b.iconValue ~= icon then
+        b.icon:SetTexture(icon)
+        b.iconValue = icon
+    end
+    local _, active = callSpec(id, "active")
+    b.glow:SetShown(active and true or false)
+    local _, desat = callSpec(id, "desaturated")
+    b.icon:SetDesaturated(desat and true or false)
+    local ok, label = callSpec(id, "label")
+    label = (ok and label ~= nil) and tostring(label) or ""
+    if b.labelValue ~= label then
+        b.label:SetText(label)
+        b.labelBand:SetShown(label ~= "")
+        b.labelValue = label
+    end
+end
+
+local function showExternalTooltip(b)
+    local id = b.externalID
+    local spec = id and external.specs[id]
+    if not (spec and type(spec.tooltip) == "function") then hideFlyout(); return end
+    barTooltip(b, function(tt)
+        if not callSpec(id, "tooltip", tt) then tt:SetText(id, 1, 1, 1) end
+    end)
+end
+
+local function createExternalButton(id)
+    local b = CreateFrame("Button", nil, bar)
+    decorate(b)
+    b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    b.externalID = id
+    b:Hide()   -- placed and shown by the next layout
+
+    b.glow = b:CreateTexture(nil, "OVERLAY")
+    b.glow:SetPoint("TOPLEFT", -3, 3)
+    b.glow:SetPoint("BOTTOMRIGHT", 3, -3)
+    b.glow:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+    b.glow:SetBlendMode("ADD")
+    b.glow:SetVertexColor(0.3, 1, 0.3, 0.9)
+    b.glow:SetTexCoord(0.2, 0.8, 0.2, 0.8)
+    b.glow:Hide()
+
+    -- Short text (a timer, say) along the bottom of the icon, on a dark band so it
+    -- reads over any icon. Inside the button, so it fits any bar layout.
+    b.labelBand = b:CreateTexture(nil, "OVERLAY")
+    b.labelBand:SetPoint("BOTTOMLEFT", b.icon, "BOTTOMLEFT", 0, 0)
+    b.labelBand:SetPoint("BOTTOMRIGHT", b.icon, "BOTTOMRIGHT", 0, 0)
+    b.labelBand:SetHeight(11)
+    b.labelBand:SetColorTexture(0, 0, 0, 0.65)
+    b.labelBand:Hide()
+    b.label = b:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+    b.label:SetPoint("BOTTOM", b.icon, "BOTTOM", 0, 1)
+    b.label:SetText("")
+    b.labelValue = ""
+
+    b:SetScript("OnClick", function(self, mouseButton)
+        callSpec(self.externalID, "onClick", self, mouseButton)
+        refreshExternal(self.externalID)
+        if self:IsMouseOver() then showExternalTooltip(self) end
+    end)
+    b:SetScript("OnEnter", showExternalTooltip)
+    b:SetScript("OnLeave", GameTooltip_Hide)
+    external.buttons[id] = b
+    return b
+end
+
+local API = { apiVersion = 1 }
+ns.BarButtons = API   -- reachable as TrepArmory.BarButtons
+
+-- Methods take BarButtons:Add(...) or BarButtons.Add(...).
+function API.Add(self, id, spec)
+    if self ~= API then id, spec = self, id end
+    if type(id) ~= "string" or id == "" then return false, "id must be a non-empty string" end
+    if type(spec) ~= "table" then return false, "spec must be a table" end
+    if spec.icon == nil then return false, "spec.icon is required" end
+    if type(spec.onClick) ~= "function" then return false, "spec.onClick must be a function" end
+    local isNew = external.specs[id] == nil
+    external.specs[id] = spec
+    for key in pairs(external.errors) do
+        if key:sub(1, #id + 1) == id .. "\0" then external.errors[key] = nil end
+    end
+    if isNew then table.insert(external.order, id) end
+    if bar then
+        if not external.buttons[id] then createExternalButton(id) end
+        refreshExternal(id)
+        if isNew then Bar:Layout() end   -- waits for combat to end
+    end
+    if isNew then panel:Refresh() end
+    return true
+end
+
+function API.Remove(self, id)
+    if self ~= API then id = self end
+    if id == nil or external.specs[id] == nil then return false end
+    external.specs[id] = nil
+    for i, eid in ipairs(external.order) do
+        if eid == id then table.remove(external.order, i); break end
+    end
+    local b = external.buttons[id]
+    if b then
+        b:Hide()   -- a plain button, so this is fine in combat; the gap closes after combat
+        if GameTooltip.IsOwned and GameTooltip:IsOwned(b) then GameTooltip_Hide() end
+    end
+    Bar:Layout()
+    panel:Refresh()
+    return true
+end
+
+function API.Refresh(self, id)
+    if self ~= API then id = self end
+    if id == nil then
+        for _, eid in ipairs(external.order) do refreshExternal(eid) end
+    else
+        refreshExternal(id)
+    end
+end
+
+-- Ids of the buttons other addons have added, in bar order.
+function Bar:ExternalIDs()
+    local list = {}
+    for i, id in ipairs(external.order) do list[i] = id end
+    return list
 end
 
 function Bar:UpdateIcons()
@@ -343,9 +617,36 @@ function Bar:VisibleSlots()
     return list
 end
 
+-- Grip: a six-dot handle on the left edge (top edge when vertical).
+local function layoutGrip(vertical, w, h)
+    grip:ClearAllPoints()
+    if vertical then
+        grip:SetSize(w, GRIP_THICKNESS)
+        grip:SetPoint("BOTTOM", bar, "TOP", 0, 2)
+    else
+        grip:SetSize(GRIP_THICKNESS, h)
+        grip:SetPoint("RIGHT", bar, "LEFT", -2, 0)
+    end
+    local i = 0
+    for a = 0, 1 do
+        for c = -1, 1 do
+            i = i + 1
+            local dot = grip.dots[i]
+            dot:ClearAllPoints()
+            local along, across = c * 6, (a == 0 and -2.5 or 2.5)
+            if vertical then
+                dot:SetPoint("CENTER", grip, "CENTER", along, across)
+            else
+                dot:SetPoint("CENTER", grip, "CENTER", across, along)
+            end
+        end
+    end
+end
+
 local function doLayout()
     local o = opts()
-    bar:SetScale(o.scale or 1)
+    local size, gap, vertical = Bar:ButtonSize(), Bar:Spacing(), Bar:IsVertical()
+    bar:SetScale(Bar:Scale())
     bar:ClearAllPoints()
     local p = o.point
     if p then
@@ -354,31 +655,49 @@ local function doLayout()
         bar:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
     end
 
-    local visible = Bar:VisibleSlots()
-    local shown = {}
-    local x = PAD
+    -- Buttons in bar order: settings, sets, equipment slots, other addons'.
+    local list = {}
     settingsButton:SetShown(o.settingsButton)
-    if o.settingsButton then
-        settingsButton:ClearAllPoints()
-        settingsButton:SetPoint("LEFT", bar, "LEFT", x, 0)
-        x = x + BUTTON + GAP
-    end
-    armoryButton:ClearAllPoints()
-    armoryButton:SetPoint("LEFT", bar, "LEFT", x, 0)
-    x = x + BUTTON + GAP
-    for _, invSlot in ipairs(visible) do
+    if o.settingsButton then list[#list + 1] = settingsButton end
+    list[#list + 1] = armoryButton
+    local shown = {}
+    for _, invSlot in ipairs(Bar:VisibleSlots()) do
         local b = slotButtons[invSlot] or createSlotButton(invSlot)
         slotButtons[invSlot] = b
+        shown[b] = true
+        list[#list + 1] = b
+    end
+    for _, b in pairs(slotButtons) do
+        if not shown[b] then b:Hide() end
+    end
+    for _, id in ipairs(external.order) do
+        local b = external.buttons[id] or createExternalButton(id)
+        refreshExternal(id)
+        list[#list + 1] = b
+    end
+    for id, b in pairs(external.buttons) do
+        if not external.specs[id] then b:Hide() end
+    end
+
+    -- Fill each line (a row, or a column when vertical), then start the next.
+    local perLine = Bar:PerLine()
+    if perLine < 1 or perLine > #list then perLine = #list end
+    local lines = math.ceil(#list / perLine)
+    for i, b in ipairs(list) do
+        local along, line = (i - 1) % perLine, math.floor((i - 1) / perLine)
+        local col, row = along, line
+        if vertical then col, row = line, along end
+        b:SetSize(size, size)
         b:ClearAllPoints()
-        b:SetPoint("LEFT", bar, "LEFT", x, 0)
+        b:SetPoint("TOPLEFT", bar, "TOPLEFT", PAD + col * (size + gap), -(PAD + row * (size + gap)))
         b:Show()
-        shown[invSlot] = true
-        x = x + BUTTON + GAP
     end
-    for invSlot, b in pairs(slotButtons) do
-        if not shown[invSlot] then b:Hide() end
-    end
-    bar:SetSize(x - GAP + PAD, BUTTON + PAD * 2)
+    local cols, rows = perLine, lines
+    if vertical then cols, rows = lines, perLine end
+    local w = PAD * 2 + cols * size + (cols - 1) * gap
+    local h = PAD * 2 + rows * size + (rows - 1) * gap
+    bar:SetSize(w, h)
+    layoutGrip(vertical, w, h)
 
     local unlocked = not o.locked
     grip:SetShown(unlocked)
@@ -403,8 +722,6 @@ end
 
 local function buildGrip()
     grip = CreateFrame("Frame", nil, bar)
-    grip:SetSize(GRIP_WIDTH, BUTTON + PAD * 2)
-    grip:SetPoint("RIGHT", bar, "LEFT", -2, 0)
     grip:EnableMouse(true)
     grip:RegisterForDrag("LeftButton")
     local bg = grip:CreateTexture(nil, "BACKGROUND")
@@ -413,14 +730,12 @@ local function buildGrip()
     grip.hl = grip:CreateTexture(nil, "HIGHLIGHT")
     grip.hl:SetAllPoints()
     grip.hl:SetColorTexture(1, 0.82, 0, 0.25)
-    -- six dots, two columns of three: the usual "drag me" handle
-    for col = 0, 1 do
-        for row = -1, 1 do
-            local dot = grip:CreateTexture(nil, "ARTWORK")
-            dot:SetSize(3, 3)
-            dot:SetColorTexture(0.85, 0.85, 0.85, 1)
-            dot:SetPoint("CENTER", grip, "CENTER", (col == 0 and -2.5 or 2.5), row * 6)
-        end
+    grip.dots = {}
+    for i = 1, 6 do
+        local dot = grip:CreateTexture(nil, "ARTWORK")
+        dot:SetSize(3, 3)
+        dot:SetColorTexture(0.85, 0.85, 0.85, 1)
+        grip.dots[i] = dot
     end
     grip:SetScript("OnDragStart", function()
         if not InCombatLockdown() then bar:StartMoving() end
@@ -431,17 +746,24 @@ local function buildGrip()
         savePosition()
         ns:Fire("ARMORYBAR_CHANGED")
     end)
-    W.Tooltip(grip, "Armory Bar", "Drag to move. Lock it in /ta → Armory Bar to hide this handle.")
+    W.Tooltip(grip, "Armory Bar", "Drag to move. Lock it in /ta config → Armory Bar to hide this handle.")
 end
 
 function Bar:Build()
     if bar then return end
-    bar = CreateFrame("Frame", "TrepArmoryBar", UIParent)
+    bar = CreateFrame("Frame", "TrepArmoryBar", UIParent, "BackdropTemplate")
     bar:SetClampedToScreen(true)
     bar:SetFrameStrata("MEDIUM")
-    local bg = bar:CreateTexture(nil, "BACKGROUND")
-    bg:SetAllPoints()
-    bg:SetColorTexture(0, 0, 0, 0.55)
+    if W.IsForever() then
+        bar:SetBackdrop(W.ICON_BACKDROP)
+        bar:SetBackdropColor(0, 0, 0, 0.55)
+        bar:SetBackdropBorderColor(0.6, 0.5, 0.25, 0.8)
+    else
+        local bg = bar:CreateTexture(nil, "BACKGROUND")
+        bg:SetAllPoints()
+        bg:SetColorTexture(0, 0, 0, 0.55)
+        ns.Skin:Apply("Panel", bar)
+    end
     -- gold outline while unlocked, so it's clear the bar is in edit mode
     bar.editBorder = CreateFrame("Frame", nil, bar)
     bar.editBorder:SetPoint("TOPLEFT", -1, 1)
@@ -456,7 +778,6 @@ function Bar:Build()
         t:SetColorTexture(1, 0.82, 0, 0.8)
         t:SetPoint(side[1]); t:SetPoint(side[2]); t:SetWidth(1)
     end
-    ns.Skin:Apply("Panel", bar)
     buildGrip()
     armoryButton = createArmoryButton()
     armoryButton:SetScript("OnEnter", function(btn)
@@ -466,98 +787,146 @@ function Bar:Build()
         if not (flyout and flyout:IsShown()) then GameTooltip_Hide() end
     end)
 
-    -- Settings button (left of the sets button); can be turned off in the Armory Bar tab.
+    -- Settings button (before the sets button); can be turned off in Settings.
     settingsButton = CreateFrame("Button", "TrepArmoryBarSettings", bar)
     decorate(settingsButton)
     settingsButton.icon:SetTexture("Interface\\Icons\\INV_Misc_Gear_01")
     settingsButton:SetScript("OnClick", function() ns.UI:Toggle() end)
-    W.Tooltip(settingsButton, "TrepArmory", "Open the TrepArmory window.")
+    settingsButton:SetScript("OnEnter", function(btn)
+        barTooltip(btn, function(tt)
+            tt:SetText("TrepArmory", 1, 0.82, 0)
+            tt:AddLine("Open the TrepArmory window.", 1, 1, 1)
+        end)
+    end)
+    settingsButton:SetScript("OnLeave", GameTooltip_Hide)
+
+    -- Buttons other addons added before the bar existed.
+    for _, id in ipairs(external.order) do
+        if not external.buttons[id] then createExternalButton(id) end
+    end
 end
 
 ---------------------------------------------------------------------------
--- Options tab
+-- Settings tab (Settings → Armory Bar), in two columns like TrepGathering's
 ---------------------------------------------------------------------------
-local panel = {}
-Bar.OptionsPanel = panel
-local SCALES = { 0.6, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2 }
+local COL_W = 320
+local COL2 = 340
 
 function panel:Build(parent)
     local p = CreateFrame("Frame", nil, parent)
     p:SetAllPoints()
     self.frame = p
-    local changed = function() ns:Fire("ARMORYBAR_CHANGED") end
+    local function changed() ns:Fire("ARMORYBAR_CHANGED") end
 
-    local head = W.Label(p, "Armory Bar", "GameFontNormal")
-    head:SetPoint("TOPLEFT", 14, -10)
+    -- Left column: the bar and its layout
+    local y = 0
+    local function place(w, h, x) w:SetPoint("TOPLEFT", x or 0, y); y = y - (h or 26) end
+    local function check(label, key, tip)
+        local c = W.Check(p, label, function(v) opts()[key] = v and true or false; changed() end, tip)
+        place(c, 26)
+        return c
+    end
 
-    self.shown = W.Check(p, "Show the Armory Bar", function(v) opts().shown = v and true or false; changed() end)
-    self.shown:SetPoint("TOPLEFT", 14, -32)
-    self.locked = W.Check(p, "Lock the bar (hides the drag handle)", function(v)
-        opts().locked = v and true or false; changed()
+    place(W.Header(p, "Bar"), 20)
+    self.shown = check("Show the Armory Bar", "shown")
+    self.locked = check("Lock the bar", "locked",
+        "Locked, the drag handle and gold outline are hidden and the bar can't be moved.")
+    self.settingsBtn = check("Settings button (opens TrepArmory)", "settingsButton")
+    self.offhand = check("Always show the off-hand slot", "alwaysOffhand",
+        "Otherwise the off-hand button is hidden while you wield a two-handed weapon.")
+
+    y = y - 6
+    place(W.Header(p, "Layout"), 22)
+    self.horizontal = W.Radio(p, "Horizontal", function()
+        opts().orientation = "horizontal"; changed()
     end)
-    self.locked:SetPoint("TOPLEFT", 14, -58)
-
-    local scaleLabel = W.Label(p, "Scale", "GameFontHighlightSmall")
-    scaleLabel:SetPoint("TOPLEFT", 20, -120)
-    self.scale = W.Dropdown(p, 100, "100%", function(_, root)
-        for _, sc in ipairs(SCALES) do
-            root:CreateRadio(("%d%%"):format(sc * 100),
-                function(v) return math.abs((opts().scale or 1) - v) < 0.001 end,
-                function(v) opts().scale = v; changed() end,
-                sc)
-        end
+    self.horizontal:SetPoint("TOPLEFT", 2, y)
+    self.vertical = W.Radio(p, "Vertical", function()
+        opts().orientation = "vertical"; changed()
     end)
-    self.scale:SetPoint("LEFT", scaleLabel, "RIGHT", 12, 0)
+    self.vertical:SetPoint("TOPLEFT", 130, y)
+    y = y - 28
 
-    self.settingsBtn = W.Check(p, "Settings button (opens TrepArmory)", function(v)
-        opts().settingsButton = v and true or false; changed()
-    end)
-    self.settingsBtn:SetPoint("TOPLEFT", 14, -84)
-    self.offhand = W.Check(p, "Always show the off-hand slot", function(v)
-        opts().alwaysOffhand = v and true or false; changed()
-    end)
-    self.offhand:SetPoint("TOPLEFT", 14, -150)
-    local offNote = W.Label(p, "Otherwise it's hidden while you wield a two-handed weapon.", "GameFontDisableSmall")
-    offNote:SetPoint("TOPLEFT", self.offhand.Text, "BOTTOMLEFT", 0, -3)
-    offNote:SetWidth(270)
+    local function slider(o)
+        o.width = COL_W
+        local s = W.Slider(p, o)
+        place(s, 46)
+        return s
+    end
+    self.perLine = slider({
+        label = "Buttons per row", min = 0, max = Bar.PERLINE_MAX, step = 1,
+        get = function() return Bar:PerLine() end,
+        set = function(v) opts().perLine = v; changed() end,
+        format = function(v) return v == 0 and "All" or tostring(v) end,
+        tooltip = "How many buttons before the bar wraps onto a new row (a new column when it's vertical). "
+            .. "All keeps every button in one line.",
+    })
+    self.size = slider({
+        label = "Button size", min = Bar.SIZE_MIN, max = Bar.SIZE_MAX, step = 1,
+        get = function() return Bar:ButtonSize() end,
+        set = function(v) opts().buttonSize = v; changed() end,
+        format = function(v) return v .. " px" end,
+        tooltip = "The size of each button, before the bar's scale.",
+    })
+    self.spacing = slider({
+        label = "Spacing", min = Bar.SPACING_MIN, max = Bar.SPACING_MAX, step = 1,
+        get = function() return Bar:Spacing() end,
+        set = function(v) opts().spacing = v; changed() end,
+        format = function(v) return v .. " px" end,
+        tooltip = "The gap between buttons.",
+    })
+    self.scale = slider({
+        label = "Scale", min = Bar.SCALE_MIN, max = Bar.SCALE_MAX, step = 0.05,
+        get = function() return Bar:Scale() end,
+        set = function(v) opts().scale = math.floor(v * 100 + 0.5) / 100; changed() end,
+        format = function(v) return ("%d%%"):format(math.floor(v * 100 + 0.5)) end,
+        tooltip = "Scales the whole bar, including its lists.",
+    })
+    self.reset = W.Button(p, "Reset position", 120, function() opts().point = nil; changed() end)
+    self.reset:SetPoint("TOPLEFT", 0, y - 2)
+    self.resetLayout = W.Button(p, "Reset layout", 120, function() Bar:ResetLayout(); changed() end)
+    self.resetLayout:SetPoint("LEFT", self.reset, "RIGHT", 8, 0)
+    W.Tooltip(self.resetLayout, "Reset layout", "Horizontal, one row, 36 px buttons, 4 px spacing, 100% scale.")
 
-    self.reset = W.Button(p, "Reset position", 110, function() opts().point = nil; changed() end)
-    self.reset:SetPoint("TOPLEFT", 20, -204)
-
-    local help = W.Label(p, "Hover a button to pick from the sets or items that fit. Clicking a slot "
-        .. "button uses that item (an on-use trinket, say). Trinkets and armor swapped in combat go on "
-        .. "as soon as combat ends; weapons swap right away.", "GameFontDisableSmall")
-    help:SetPoint("TOPLEFT", 20, -240)
-    help:SetWidth(290)
-
-    -- Right: which buttons are on the bar, grouped
-    local col = 350
-    local slotsHead = W.Label(p, "Buttons on the bar", "GameFontNormal")
-    slotsHead:SetPoint("TOPLEFT", col, -10)
+    -- Right column: which buttons are on the bar
+    local slotsHead = W.Header(p, "Buttons on the bar")
+    slotsHead:SetPoint("TOPLEFT", COL2, 0)
     local always = W.Check(p, "Equipment sets (always shown)", function() end)
-    always:SetPoint("TOPLEFT", col, -32)
+    always:SetPoint("TOPLEFT", COL2, -20)
     always:SetChecked(true)
     always:Disable()
 
     self.slotChecks = {}
-    local function group(title, slots, x, y)
+    local function group(title, slots, x, gy)
         local h = W.Label(p, title, "GameFontNormalSmall")
-        h:SetPoint("TOPLEFT", x, y)
-        y = y - 18
+        h:SetPoint("TOPLEFT", x, gy)
+        gy = gy - 16
         for _, invSlot in ipairs(slots) do
             local c = W.Check(p, SLOT_INFO[invSlot].label, function(v)
                 opts().slots[invSlot] = v and true or false
                 changed()
             end)
-            c:SetPoint("TOPLEFT", x, y)
+            c:SetPoint("TOPLEFT", x, gy)
             self.slotChecks[invSlot] = c
-            y = y - 23
+            gy = gy - 22
         end
-        return y - 8
+        return gy - 6
     end
-    local y = group("Trinkets & weapons", { 13, 14, 16, 17, 18 }, col, -64)
-    group("Jewelry", { 2, 11, 12 }, col, y)
-    group("Armor", { 1, 3, 15, 5, 4, 19, 9, 10, 6, 7, 8 }, col + 165, -64)
+    local gy = group("Trinkets & weapons", { 13, 14, 16, 17, 18 }, COL2, -50)
+    group("Jewelry", { 2, 11, 12 }, COL2, gy)
+    group("Armor", { 1, 3, 15, 5, 4, 19, 9, 10, 6, 7, 8 }, COL2 + 160, -50)
+
+    local extHead = W.Label(p, "From other addons", "GameFontNormalSmall")
+    extHead:SetPoint("TOPLEFT", COL2, -320)
+    self.externalText = W.Label(p, "", "GameFontHighlightSmall")
+    self.externalText:SetPoint("TOPLEFT", COL2, -336)
+    self.externalText:SetWidth(COL_W - 10)
+
+    local help = W.Label(p, "Hover a button to pick from the sets or items that fit. Clicking a slot button uses "
+        .. "that item. Trinkets and armor swapped in combat go on as soon as combat ends; weapons swap right away. "
+        .. "Layout changes made in combat apply when it ends.", "GameFontDisableSmall")
+    help:SetPoint("TOPLEFT", COL2, -380)
+    help:SetWidth(COL_W - 10)
 end
 
 function panel:Refresh()
@@ -567,9 +936,16 @@ function panel:Refresh()
     self.locked:SetChecked(o.locked)
     self.offhand:SetChecked(o.alwaysOffhand)
     self.settingsBtn:SetChecked(o.settingsButton)
-    self.scale:GenerateMenu()
+    local vertical = Bar:IsVertical()
+    self.horizontal:SetChecked(not vertical)
+    self.vertical:SetChecked(vertical)
+    self.perLine.label:SetText(vertical and "Buttons per column" or "Buttons per row")
+    for _, s in ipairs({ self.perLine, self.size, self.spacing, self.scale }) do s:Refresh() end
     self.reset:SetEnabled(o.point ~= nil)
     for invSlot, c in pairs(self.slotChecks) do c:SetChecked(o.slots[invSlot] and true or false) end
+    local ids = Bar:ExternalIDs()
+    self.externalText:SetText(#ids > 0 and table.concat(ids, ", ")
+        or (W.C.muted .. "None. Addons such as TrepGathering can put a button here.|r"))
 end
 
 ---------------------------------------------------------------------------

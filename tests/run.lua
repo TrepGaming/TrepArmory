@@ -24,6 +24,20 @@ proxyMT = {
     __call = function() return proxy() end,
 }
 
+-- Textures and font strings remember what's set on them.
+local function region()
+    local r = proxy()
+    rawset(r, "SetTexture", function(self, t) self._tex = t end)
+    rawset(r, "SetDesaturated", function(self, v) self._desat = v end)
+    rawset(r, "SetText", function(self, t) self._text = t end)
+    rawset(r, "GetText", function(self) return self._text end)
+    rawset(r, "Show", function(self) self._shown = true end)
+    rawset(r, "Hide", function(self) self._shown = false end)
+    rawset(r, "SetShown", function(self, v) self._shown = v and true or false end)
+    rawset(r, "IsShown", function(self) return self._shown or false end)
+    return r
+end
+
 local eventFrames = {}
 local frameLog, uiChildren = {}, {}
 function CreateFrame(kind, name, parent, template)
@@ -82,6 +96,9 @@ function CreateFrame(kind, name, parent, template)
     rawset(f, "IsMouseOver", function() return false end)
     rawset(f, "SetScale", function(self, v) self._scale = v end)
     rawset(f, "SetAttribute", function(self, k, v) self._attr = self._attr or {}; self._attr[k] = v end)
+    rawset(f, "GetScript", function(_, sc) return scripts[sc] end)
+    rawset(f, "CreateTexture", function() return region() end)
+    rawset(f, "CreateFontString", function() return region() end)
     rawset(f, "_scripts", scripts)
     if name then _G[name] = f end
     return f
@@ -148,6 +165,7 @@ function hooksecurefunc(t, k, hook)
     t[k] = function(...) local r = { orig(...) }; hook(...); return unpack(r) end
 end
 function InCombatLockdown() return W.combat end
+function IsShiftKeyDown() return false end
 function UnitAffectingCombat() return W.combat end
 function UnitCastingInfo() return W.casting and "Spell" or nil end
 function UnitClass() return "Druid", "DRUID" end
@@ -481,6 +499,19 @@ for _, file in ipairs({ "Core.lua", "Skin.lua", "Widgets.lua", "Sets.lua", "Bars
     local chunk = assert(loadfile(file))
     chunk("TrepArmory", ns)
 end
+
+-- An addon registering its Armory Bar button before TrepArmory has even loaded its settings
+-- (BarButtons:Add before the bar is built).
+local early = { active = false, label = "", desat = true, clicks = {} }
+local earlySpec = {
+    icon = "Interface\\Icons\\Early",
+    onClick = function(button, mouseButton) table.insert(early.clicks, mouseButton) end,
+    tooltip = function(tt) early.tooltipWith = tt end,
+    active = function() return early.active end,
+    desaturated = function() return early.desat end,
+    label = function() return early.label end,
+}
+local addedEarly = ns.BarButtons:Add("Early", earlySpec)
 
 CharacterFrame = CreateFrame("Frame", "CharacterFrame")
 CharacterFrame.ModeTabs = { Tabs = {} }
@@ -835,7 +866,7 @@ ns.Rules:Delete(saved.id)
 
 -- the rules tab: open, edit, discard vs save
 local rp = ns.UI.rulesPanel
-ns.UI:Toggle(); ns.UI:ShowPanel(3)
+ns.UI:Open("rules")
 rp:Open(catRule)
 rp.draft.name = "Changed"; rp:MarkDirty()
 check(rp.dirty and catRule.name == "Cat (edited)", "rules tab edits a draft and marks it unsaved")
@@ -948,6 +979,233 @@ check(TrepArmoryCharacterButton._point[2] == CharacterFrame.ModeTabs.Tabs[2]
 -- bank panel equip
 local bankRow = TrepArmoryBankPanel.rows and TrepArmoryBankPanel.rows[1]
 check(bankRow and bankRow.equip ~= nil, "bank panel rows have an Equip button")
+
+---------------------------------------------------------------------------
+-- 5f. Armory Bar: other addons' buttons (TrepArmory.BarButtons)
+---------------------------------------------------------------------------
+local API = TrepArmory and TrepArmory.BarButtons
+check(API == ns.BarButtons and API.apiVersion == 1, "TrepArmory.BarButtons is public, API version 1")
+check(addedEarly == true, "Add returns true")
+local ext = AB.external
+local function xb(id) return ext.buttons[id] end
+-- the bar's button order is left to right on one row by default
+local function xOf(b) return b._point and b._point[4] end
+local function lastSlotX()
+    local x = 0
+    for _, invSlot in ipairs(AB:VisibleSlots()) do x = math.max(x, xOf(_G["TrepArmoryBarSlot" .. invSlot])) end
+    return x
+end
+local EB = xb("Early")
+check(EB ~= nil and EB:IsShown() and xOf(EB) > lastSlotX(), "Add before the bar is built: button appears after the slot buttons")
+check(EB.icon._tex == "Interface\\Icons\\Early" and EB.icon._desat == true and EB.label._text == "" and not EB.glow:IsShown(),
+    "icon, desaturation, label and glow read from the spec")
+
+local late = { n = 0 }
+local lateSpec = { icon = 111, onClick = function() late.n = late.n + 1 end }
+check(API:Add("Late", lateSpec) == true, "Add after the bar is built")
+local LB = xb("Late")
+check(LB ~= nil and LB:IsShown() and xOf(LB) > xOf(EB), "added later: goes after the earlier addon button")
+check(LB._w == AB:ButtonSize() and EB._w == AB:ButtonSize(), "addon buttons use the bar's button size")
+local okBad, why = API:Add("NoClick", { icon = 1 })
+check(okBad == false and why and ext.specs.NoClick == nil, "Add refuses a spec without onClick")
+check(API:Add("", lateSpec) == false and API:Add("NoIcon", { onClick = function() end }) == false,
+    "Add refuses an empty id or a missing icon")
+
+-- clicks and tooltip
+EB._scripts.OnClick(EB, "LeftButton"); EB._scripts.OnClick(EB, "RightButton")
+check(early.clicks[1] == "LeftButton" and early.clicks[2] == "RightButton", "left and right clicks reach onClick")
+GameTooltip._owner, GameTooltip._shown = nil, false
+EB._scripts.OnEnter(EB)
+check(early.tooltipWith == GameTooltip and GameTooltip._owner == EB and GameTooltip._anchor == "ANCHOR_RIGHT"
+    and GameTooltip._shown, "tooltip: TrepArmory sets the owner (same anchor as the settings button), the spec fills it, then it shows")
+TrepArmoryBarSettings._scripts.OnEnter(TrepArmoryBarSettings)
+check(GameTooltip._owner == TrepArmoryBarSettings and GameTooltip._anchor == "ANCHOR_RIGHT", "settings button uses the same anchor")
+
+-- Refresh re-reads icon, label, desaturation and glow, and never re-lays the bar out
+early.active, early.label, early.desat = true, "12:34", false
+earlySpec.icon = "Interface\\Icons\\Other"
+local sizeBefore, ptBefore = TrepArmoryBar._w, EB._point
+local layouts = 0
+local origRun = ns.RunOutOfCombat
+ns.RunOutOfCombat = function(self, key, fn) if key == "armorybar" then layouts = layouts + 1 end return origRun(self, key, fn) end
+W.combat = true
+API:Refresh("Early")
+check(EB.icon._tex == "Interface\\Icons\\Other" and EB.label._text == "12:34" and EB.labelBand:IsShown()
+    and EB.icon._desat == false and EB.glow:IsShown(), "Refresh(id) updates icon, label, desaturation and glow (in combat too)")
+early.label = ""
+API:Refresh()
+check(EB.label._text == "" and not EB.labelBand:IsShown(), "Refresh() with no id refreshes every addon button; \"\" hides the label")
+check(layouts == 0 and EB._point == ptBefore and TrepArmoryBar._w == sizeBefore, "Refresh never re-lays out the bar")
+W.combat = false
+ns.RunOutOfCombat = origRun
+
+-- adding the same id again replaces its spec and keeps its place
+local xLate = xOf(LB)
+local replaced = { n = 0 }
+API:Add("Late", { icon = 222, onClick = function() replaced.n = replaced.n + 1 end, label = function() return "new" end })
+LB._scripts.OnClick(LB, "LeftButton")
+check(xb("Late") == LB and xOf(LB) == xLate and LB.icon._tex == 222 and LB.label._text == "new"
+    and replaced.n == 1 and late.n == 0, "Add with the same id replaces the spec, same button, same place")
+local count = 0
+for _, id in ipairs(ext.order) do if id == "Late" then count = count + 1 end end
+check(count == 1, "replacing doesn't add a second entry")
+
+-- errors in another addon's spec can't break the bar
+local chatBefore = #W.chat
+local boom = function() error("boom") end
+check(API:Add("Broken", { icon = 333, onClick = boom, tooltip = boom, active = boom, desaturated = boom, label = boom }) == true,
+    "Add accepts a spec whose functions throw")
+local BB = xb("Broken")
+check(BB:IsShown() and xOf(BB) > xOf(LB) and TrepArmoryBar._w > sizeBefore, "layout still includes the button after its errors")
+API:Refresh(); API:Refresh("Broken")
+BB._scripts.OnClick(BB, "LeftButton")
+BB._scripts.OnEnter(BB)
+check(GameTooltip._shown, "a tooltip that throws still shows (with the id)")
+local reports = 0
+for i = chatBefore + 1, #W.chat do if W.chat[i]:find("Broken", 1, true) then reports = reports + 1 end end
+check(reports == 5, "each failing function is reported in chat once, not every refresh (got " .. reports .. ")")
+check(not BB.glow:IsShown() and BB.label._text == "", "a failing active/label counts as off/empty")
+
+-- Remove
+local wBefore = TrepArmoryBar._w
+check(API:Remove("Early") == true and not EB:IsShown(), "Remove hides the button")
+check(xOf(LB) == xOf(EB) and TrepArmoryBar._w < wBefore, "the bar closes the gap and shrinks")
+check(API:Remove("Early") == false, "removing an unknown id does nothing")
+API:Refresh("Early")   -- harmless after removal
+
+-- Add during combat waits until combat ends
+W.combat = true
+API:Add("Combat", { icon = 444, onClick = function() end })
+local CB = xb("Combat")
+check(CB ~= nil and not CB:IsShown() and ns:IsQueued("armorybar"), "Add in combat: button made but placed after combat")
+API:Refresh("Combat")
+check(CB.icon._tex == 444, "Refresh works on it in combat")
+W.combat = false
+fire("PLAYER_REGEN_ENABLED")
+check(CB:IsShown() and xOf(CB) > xOf(BB), "after combat the button is placed at the end")
+W.combat = true
+API:Remove("Combat")
+check(not CB:IsShown() and ns:IsQueued("armorybar"), "Remove in combat hides the button now, re-lays out after combat")
+W.combat = false
+fire("PLAYER_REGEN_ENABLED")
+API:Remove("Broken"); API:Remove("Late")
+
+-- buttons follow show/hide, scale and lock (they're children of the bar)
+API:Add("Early", earlySpec)
+EB = xb("Early")
+check(EB:IsShown() and EB == ext.buttons.Early, "an id can come back after Remove")
+local function mentions(t, word, seen)
+    seen = seen or {}
+    if seen[t] then return false end
+    seen[t] = true
+    for k, v in pairs(t) do
+        if k == word or v == word then return true end
+        if type(v) == "table" and mentions(v, word, seen) then return true end
+    end
+    return false
+end
+check(not mentions(TrepArmoryDB, "Early") and not mentions(TrepArmoryCharDB, "Early"),
+    "addon buttons are not saved in SavedVariables")
+
+-- TrepGathering's own calls (UI_Button.lua on its ui-overhaul branch): pcall(api.Add, api, id, spec) etc.
+do
+    local ta = rawget(_G, "TrepArmory")
+    local api = type(ta) == "table" and ta.BarButtons
+    check(type(api) == "table" and (tonumber(api.apiVersion) or 0) >= 1 and type(api.Add) == "function",
+        "TrepGathering's version check finds the API")
+    local session
+    local hud, ended = 0, 0
+    local ok = pcall(api.Add, api, "TrepGathering", {
+        icon = "Interface\\Icons\\Trade_Herbalism",
+        onClick = function(_, button)
+            if button == "RightButton" then if session then session = nil; ended = ended + 1 else session = 0 end
+            else hud = hud + 1 end
+        end,
+        tooltip = function(tt) tt:SetText("TrepGathering", 1, 0.82, 0) end,
+        active = function() return session ~= nil end,
+        desaturated = function() return session == nil end,
+        label = function() return session and ("%d:%02d"):format(math.floor(session / 60), session % 60) or "" end,
+    })
+    local TG = xb("TrepGathering")
+    check(ok and TG and TG:IsShown(), "TrepGathering's button goes on the bar")
+    local ids = AB:ExternalIDs()
+    check(ids[#ids] == "TrepGathering" and xOf(TG) == math.max(xOf(TG), xOf(EB)), "at the end of the bar")
+    TG._scripts.OnClick(TG, "LeftButton")
+    check(hud == 1, "left-click toggles its HUD")
+    TG._scripts.OnClick(TG, "RightButton")
+    session = 754
+    pcall(api.Refresh, api, "TrepGathering")
+    check(TG.glow:IsShown() and TG.label._text == "12:34" and TG.icon._desat == false,
+        "right-click starts a session: glow, timer label, full colour")
+    TG._scripts.OnClick(TG, "RightButton")
+    check(ended == 1 and not TG.glow:IsShown() and TG.label._text == "" and TG.icon._desat == true,
+        "right-click again ends it: no glow, no label, greyed out")
+    pcall(api.Remove, api, "TrepGathering")
+    check(not TG:IsShown(), "turning the setting off removes it")
+end
+
+---------------------------------------------------------------------------
+-- 5g. Armory Bar layout: vertical, wrapping, size, spacing, scale
+---------------------------------------------------------------------------
+local o = ns.db.options.armoryBar
+check(o.orientation == "horizontal" and o.buttonSize == 36 and o.spacing == 4 and o.perLine == 0,
+    "layout defaults: horizontal, 36 px, 4 px spacing, one line")
+local n = 2 + #AB:VisibleSlots() + #AB:ExternalIDs()
+check(TrepArmoryBar._w == 8 + n * 36 + (n - 1) * 4 and TrepArmoryBar._h == 8 + 36, "horizontal bar: one row of buttons")
+
+o.orientation = "vertical"; ns:Fire("ARMORYBAR_CHANGED")
+check(TrepArmoryBar._w == 8 + 36 and TrepArmoryBar._h == 8 + n * 36 + (n - 1) * 4, "vertical bar: one column")
+check(TrepArmoryBarSets._point[4] == 4 and TrepArmoryBarSets._point[5] == -(4 + 40), "vertical: buttons stack downwards")
+-- flyout opens beside a vertical bar (to the right on the left half of the screen)
+TrepArmoryBarSlot14._scripts.OnEnter(TrepArmoryBarSlot14)
+check(TrepArmoryBarFlyout._point[3]:find("RIGHT") and TrepArmoryBarFlyout._point[1]:find("LEFT"),
+    "vertical bar: the list opens to the side of the button")
+check(GameTooltip._point[1]:find("LEFT") and GameTooltip._point[3]:find("RIGHT"), "and its tooltip goes further out, not over the bar")
+EB._scripts.OnEnter(EB)
+check(GameTooltip._anchor == "ANCHOR_RIGHT", "vertical bar on the left half: tooltips to the right")
+
+o.perLine = 3; ns:Fire("ARMORYBAR_CHANGED")
+local cols = math.ceil(n / 3)
+check(TrepArmoryBar._w == 8 + cols * 36 + (cols - 1) * 4 and TrepArmoryBar._h == 8 + 3 * 36 + 2 * 4,
+    "vertical with 3 per column wraps into columns")
+o.orientation = "horizontal"; ns:Fire("ARMORYBAR_CHANGED")
+check(TrepArmoryBar._w == 8 + 3 * 36 + 2 * 4 and TrepArmoryBar._h == 8 + cols * 36 + (cols - 1) * 4,
+    "horizontal with 3 per row wraps into rows")
+o.perLine = 99; ns:Fire("ARMORYBAR_CHANGED")
+check(AB:PerLine() == AB.PERLINE_MAX, "buttons per line is clamped")
+o.perLine = 0
+
+o.buttonSize = 50; o.spacing = 0; ns:Fire("ARMORYBAR_CHANGED")
+check(TrepArmoryBarSets._w == 50 and EB._w == 50 and TrepArmoryBar._w == 8 + n * 50, "button size and spacing apply to every button")
+o.buttonSize = 5; o.spacing = 40; o.scale = 9; ns:Fire("ARMORYBAR_CHANGED")
+check(AB:ButtonSize() == AB.SIZE_MIN and AB:Spacing() == AB.SPACING_MAX and TrepArmoryBar._scale == AB.SCALE_MAX,
+    "size, spacing and scale are clamped to their ranges")
+W.combat = true
+o.orientation = "vertical"; ns:Fire("ARMORYBAR_CHANGED")
+check(ns:IsQueued("armorybar") and TrepArmoryBar._w == 8 + n * 20 + (n - 1) * 16, "layout changes in combat wait")
+W.combat = false
+fire("PLAYER_REGEN_ENABLED")
+check(TrepArmoryBar._h == 8 + n * 20 + (n - 1) * 16, "and apply when combat ends")
+AB:ResetLayout(); ns:Fire("ARMORYBAR_CHANGED")
+check(o.orientation == "horizontal" and o.buttonSize == 36 and o.spacing == 4 and o.scale == 1 and o.perLine == 0,
+    "Reset layout restores the defaults")
+
+-- settings tab sliders
+ns.UI:Open("settings", "armorybar")
+local panelAB = ns.ArmoryBar.OptionsPanel
+panelAB.size.plus._scripts.OnClick()
+check(o.buttonSize == 37, "+ grows the buttons one pixel")
+panelAB.size.slider._scripts.OnValueChanged(panelAB.size.slider, 48.4)
+check(o.buttonSize == 48, "dragging the slider sets the size (whole pixels)")
+panelAB.size.slider._scripts.OnMouseWheel(panelAB.size.slider, -1)
+check(o.buttonSize == 47, "mouse wheel steps it")
+panelAB.scale.minus._scripts.OnClick()
+check(math.abs(o.scale - 0.95) < 1e-9, "scale steps by 5%")
+panelAB.vertical._scripts.OnClick(panelAB.vertical)
+check(o.orientation == "vertical" and panelAB.perLine.label._text == "Buttons per column", "Vertical radio; label follows")
+panelAB.resetLayout._scripts.OnClick()
+check(o.orientation == "horizontal" and o.buttonSize == 36 and o.scale == 1, "Reset layout button")
+check(panelAB.externalText._text == "Early", "settings list other addons' buttons")
 
 ---------------------------------------------------------------------------
 -- 5e. Trinket / weapon rules (item sets)
@@ -1091,7 +1349,7 @@ check(not ns.Rules:HasTarget(badRule), "a weapon rule can't use a trinket set")
 
 -- Item Sets tab: draft and save
 local ip = ns.UI.itemSetsPanel
-ns.UI:Toggle(); ns.UI:ShowPanel(2)
+ns.UI:Open("itemsets")
 ip:Open(nil)
 check(ip.draft and ip.dirty and ip.draft.kind == "trinket", "New opens an unsaved trinket set")
 ip.draft.name = "Engineering"; ip.draft.items[14] = { id = 3003 }
@@ -1108,7 +1366,7 @@ check(not TrepArmoryCharacterButton:IsShown(), "character sheet button can be hi
 ns.db.options.charButton = true; ns:Fire("CHARPANE_CHANGED")
 ns.UI:Toggle()   -- close
 TrepArmoryCharacterButton._scripts.OnClick()
-check(TrepArmoryFrame:IsShown() and ns.UI.current == 1, "character sheet button opens TrepArmory on the Sets page")
+check(TrepArmoryFrame:IsShown() and ns.UI.current == "sets", "character sheet button opens TrepArmory on the Sets page")
 
 ---------------------------------------------------------------------------
 -- 6. Slash commands and UI smoke test
@@ -1121,25 +1379,34 @@ runMover()
 SlashCmdList.TREPARMORY("status")
 SlashCmdList.TREPARMORY("bogus")
 SlashCmdList.TREPARMORY("")          -- builds + shows the window
-for i = 1, 7 do ns.UI:ShowPanel(i) end
+for _, pg in ipairs(ns.UI.PAGES) do ns.UI:ShowPage(pg[1]) end
+local pageNames = {}
+for _, pg in ipairs(ns.UI.PAGES) do pageNames[#pageNames + 1] = pg[3] end
+check(table.concat(pageNames, "|") == "Equipment sets|Trinket & weapon sets|Rules|Bar layouts|Settings",
+    "navigation: Equipment sets, Trinket & weapon sets, Rules, Bar layouts, Settings")
 local tabTexts = {}
 for _, e in ipairs(frameLog) do
     if e.kind == "Button" and skinnedWith("Tab", e.frame) then table.insert(tabTexts, e.frame._text or "?") end
 end
-check(table.concat(tabTexts, "|") == "Sets|Trinket / Weapon Sets|Rules|Action Bars|Armory Bar|Bank|Options",
-    "tabs: Sets, Trinket / Weapon Sets, Rules, Action Bars, Armory Bar, Bank, Options")
+check(table.concat(tabTexts, "|") == "Armory Bar|Bank|General", "settings tabs: Armory Bar, Bank, General")
 local plainTabs = 0
 for _, e in ipairs(frameLog) do
     if e.kind == "Button" and e.template == nil and skinnedWith("Tab", e.frame) then plainTabs = plainTabs + 1 end
 end
-check(plainTabs == 7, "with the EllesmereUI theme, tabs are plain buttons (no repainting template)")
+check(plainTabs == 3, "with the EllesmereUI theme, tabs are plain buttons (no repainting template)")
+for _, key in ipairs({ "armorybar", "bank", "general" }) do
+    ns.UI:Open("settings", key)
+    check(ns.UI.settingsPanel.tabs[key].frame:IsShown() and ns.UI.current == "settings", "settings opens on the " .. key .. " tab")
+end
+SlashCmdList.TREPARMORY("config")
+check(ns.UI.current == "settings", "/ta config opens Settings")
 ns:Fire("RULES_CHANGED"); ns:Fire("BARS_CHANGED"); ns:Fire("BANK_STATE_CHANGED")
-check(TrepArmoryFrame ~= nil, "window built and all four tabs refresh")
+check(TrepArmoryFrame ~= nil, "window built and every page refreshes")
 
 -- EllesmereUI theme (requested in saved options before load)
 check(skinnedWith("Shell", TrepArmoryFrame), "main window gets EllesmereUI's Shell")
 check(skinnedWith("Shell", TrepArmoryBankPanel), "bank panel gets EllesmereUI's Shell")
-check(skinCount("Button") > 10 and skinCount("Dropdown") > 5 and skinCount("Tab") == 7,
+check(skinCount("Button") > 10 and skinCount("Dropdown") > 5 and skinCount("Tab") == 3,
     "buttons, dropdowns and tabs skinned")
 check(skinCount("SetTabSelection") > 0, "tab selection driven through SetTabSelection")
 local beforeCount = #skinCalls
