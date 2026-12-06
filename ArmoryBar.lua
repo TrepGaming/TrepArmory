@@ -177,8 +177,9 @@ end
 local function compareWanted() return opts().compareTooltips ~= false end
 
 -- The game puts the item comparison tooltips on whichever side of the tooltip has
--- more room. Place them ourselves beside the item's tooltip (or hide them when
--- they're turned off in Settings).
+-- more room. Place them ourselves beside the item's tooltip. They're hidden for
+-- the equipped item's own tooltip (hovering the bar button: comparing it with
+-- itself tells you nothing) and when they're turned off in Settings.
 local function anchorComparisons()
     if not (flyout and flyout:IsShown()) then return end
     if GameTooltip.GetOwner and GameTooltip:GetOwner() ~= flyout then return end
@@ -188,7 +189,7 @@ local function anchorComparisons()
     for i = 1, 2 do
         local t = tips[i]
         if t and t:IsShown() then
-            if compareWanted() then
+            if compareWanted() and not flyout.ownerShowing then
                 shown[#shown + 1] = t
                 width = width + (t:GetWidth() or 0) * screenScale(t)
             else
@@ -224,7 +225,8 @@ end
 -- A tooltip for the list or one of its rows: on top of the list (below it when the
 -- list grows downwards), lined up with the list's left edge (right edge when the
 -- list opens to the left).
-local function placeTooltip(_, fill)
+local function placeTooltip(anchorRow, fill)
+    flyout.ownerShowing = anchorRow == nil   -- the bar button's own (equipped) item, not a list entry
     GameTooltip:SetOwner(flyout, "ANCHOR_NONE")
     GameTooltip:ClearAllPoints()
     local h = flyout.toRight and "LEFT" or "RIGHT"
@@ -235,7 +237,9 @@ local function placeTooltip(_, fill)
     end
     fill(GameTooltip)
     GameTooltip:Show()
-    if compareWanted() and GameTooltip_ShowCompareItem then pcall(GameTooltip_ShowCompareItem, GameTooltip) end
+    if compareWanted() and not flyout.ownerShowing and GameTooltip_ShowCompareItem then
+        pcall(GameTooltip_ShowCompareItem, GameTooltip)
+    end
     anchorComparisons()
 end
 Bar.PlaceTooltip = placeTooltip

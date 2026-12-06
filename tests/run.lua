@@ -1186,9 +1186,14 @@ check(GameTooltip._anchor == "ANCHOR_RIGHT", "vertical bar on the left half: too
 
 -- Lists and tooltips open to the right (reading direction) unless there's no room; up or down by screen half.
 local fl, tips = TrepArmoryBarFlyout, GameTooltip.shoppingTooltips
-local function hoverSlot()
+-- Hover the bar button, then the first item in its list (comparisons only show for list items).
+local function hoverSlot(buttonOnly)
     tips[1]._hidden, tips[2]._hidden = nil, nil
     TrepArmoryBarSlot14._scripts.OnEnter(TrepArmoryBarSlot14)
+    if not buttonOnly then
+        tips[1]._hidden, tips[2]._hidden = nil, nil   -- the game shows them again for the list item
+        fl.buttons[1]._scripts.OnEnter(fl.buttons[1])
+    end
     return fl._point, GameTooltip._point, tips[1]._point, tips[2]._point
 end
 local cases = {
@@ -1212,6 +1217,13 @@ for _, c in ipairs(cases) do
         c[1] .. " bar, " .. c[8] .. ": comparison tooltips follow on the same side")
     GameTooltip._left, GameTooltip._right = 300, 600
 end
+-- hovering the bar button shows the equipped item alone: no comparisons
+o.orientation = "vertical"; ns:Fire("ARMORYBAR_CHANGED")
+MOCK.cx, MOCK.cy = 900, 200
+hoverSlot(true)
+check(tips[1]._hidden and tips[2]._hidden, "the bar button's equipped-item tooltip has no comparison tooltips")
+hoverSlot()
+check(rawget(tips[1], "_hidden") ~= true and tips[1]._point[2] == GameTooltip, "a list item's tooltip does get them")
 -- comparisons that don't fit on the right go on the tooltip's other side (it's above the list, so that's clear)
 o.orientation = "vertical"; ns:Fire("ARMORYBAR_CHANGED")
 MOCK.cx, MOCK.cy = 900, 200
