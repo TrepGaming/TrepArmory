@@ -195,6 +195,16 @@ local function newGen(ch)
     return function() return ch.gen == gen end
 end
 
+-- The last equipped set's item for a slot, if it isn't `except` and it's in your
+-- bags (or the paired slot); false otherwise.
+local function lastSetItem(slot, except)
+    local setID = ns.Sets:GetLast()
+    local ids = setID and C_EquipmentSet.GetItemIDs(setID)
+    local itemID = ids and ids[slot]
+    if type(itemID) == "number" and itemID ~= except and ns.Gear:Find(itemID, slot) then return itemID end
+    return false
+end
+
 -- Trinket / weapon channel. returnItems holds what was in the slots before the
 -- first rule of this kind took over.
 local function evaluatePartial(kind)
@@ -208,10 +218,22 @@ local function evaluatePartial(kind)
     if match then
         local set = ns.ItemSets:Get(match.itemSetID)
         local slots = ns.ItemSets.KINDS[kind].slots
-        if not ch.returnItems then ch.returnItems = ns.ItemSets:Snapshot(slots) end
+        local plan = ns.ItemSets:Plan(set)
+        if not ch.returnItems then
+            ch.returnItems = ns.ItemSets:Snapshot(slots)
+            -- Already wearing the rule's item (it was left on, e.g. by a stuck item
+            -- lock, Dec 6): putting it "back" would do nothing, so go back to the last
+            -- equipped set's item for that slot instead, if it's in your bags.
+            for slot, itemID in pairs(ch.returnItems) do
+                if itemID and plan[slot] == itemID then
+                    ch.returnItems[slot] = lastSetItem(slot, itemID)
+                    ns:Trace("Rules: %s slot %d already holds the rule's item; will put back %s", kind, slot,
+                        tostring(ch.returnItems[slot]))
+                end
+            end
+        end
         ch.activeRuleID = matchID
         -- slots the previous rule changed but this one doesn't: put them back
-        local plan = ns.ItemSets:Plan(set)
         for _, slot in ipairs(slots) do
             if not plan[slot] and ch.returnItems[slot] and GetInventoryItemID("player", slot) ~= ch.returnItems[slot] then
                 plan[slot] = ch.returnItems[slot]

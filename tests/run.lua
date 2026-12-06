@@ -1426,6 +1426,39 @@ SlashCmdList.TREPARMORY("trace")
 check(ns.char.trace == nil and ns.char.traceOff ~= nil, "/ta trace again turns it off and keeps the log")
 ns.Rules:Delete(restoRule.id); W.asyncSwap = false; flush()
 
+-- Dec 6: the carrot stayed locked in trinket 1 (only a logout cleared it). The set
+-- swap gave up with a vague message, and the trinket rule saved the carrot itself
+-- as the item to put back.
+for _ = 1, 4 do flush() end
+local realLocked = C_EquipmentSet.EquipmentSetContainsLockedItems
+C_EquipmentSet.EquipmentSetContainsLockedItems = function() return true end
+W.worn[13] = 5001; W.invLocks[13] = true; W.sets[RESTO].equipped = false
+W.chat = {}
+ns.Sets:Equip(RESTO, "test")
+for _ = 1, 8 do flush() end
+local lastMsg = W.chat[#W.chat] or ""
+check(lastMsg:find("Item5001 is stuck locked", 1, true) and lastMsg:find("Log out", 1, true),
+    "a lock that never clears names the item and says to log out")
+C_EquipmentSet.EquipmentSetContainsLockedItems = realLocked
+W.invLocks[13] = nil
+
+ns:Fire("SET_EQUIPPED", RESTO)
+check(ns.char.lastSetID == RESTO and ns.char.lastSetName == "Resto" and ns.Sets:GetLast() == RESTO,
+    "the last equipped set is remembered by id and name")
+W.worn[13] = 5001; bag(0).items = { [1] = 3003 }   -- carrot already on when mounting; Resto's trinket in bags
+W.mounted = true; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); for _ = 1, 4 do flush() end
+check(ns.Rules:IsActive(carrotRule.id) and ns.Rules.state.partial.trinket.returnItems[13] == 3003,
+    "carrot already worn: the last set's trinket becomes the one to put back")
+W.mounted = false; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); for _ = 1, 4 do flush() end
+check(W.worn[13] == 3003 and bag(0).items[1] == 5001, "...and goes on when you dismount")
+
+bag(0).items = {}; W.worn[13] = 5001                -- nothing to fall back to
+W.mounted = true; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); for _ = 1, 4 do flush() end
+check(ns.Rules.state.partial.trinket.returnItems[13] == false, "no fallback item in bags: nothing to put back")
+W.mounted = false; fire("PLAYER_MOUNT_DISPLAY_CHANGED"); for _ = 1, 4 do flush() end
+check(W.worn[13] == 5001, "...so the carrot just stays on")
+W.worn[13] = 3003; bag(0).items = { [1] = 5001 }
+
 -- weapon kind
 local wd = ns.ItemSets:NewDraft("weapon")
 wd.items[16] = { id = 4003 }

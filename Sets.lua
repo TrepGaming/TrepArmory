@@ -41,6 +41,13 @@ function Sets:GetName(setID)
     return (C_EquipmentSet.GetEquipmentSetInfo(setID))
 end
 
+-- The set most recently equipped (by anything), kept across logins. A trinket or
+-- weapon rule falls back to its items when what it would put back is its own item.
+function Sets:GetLast()
+    local c = ns.char
+    return c and self:Resolve(c.lastSetID, c.lastSetName)
+end
+
 function Sets:IsEquipped(setID)
     if not setID then return false end
     local _, _, _, isEquipped = C_EquipmentSet.GetEquipmentSetInfo(setID)
@@ -135,6 +142,22 @@ end
 ---------------------------------------------------------------------------
 -- Equipping
 ---------------------------------------------------------------------------
+-- Why a set can't be equipped right now, in words for the chat message. An item
+-- lock normally clears in well under a second; one that lasts through every retry
+-- is stuck, and only a full logout clears it (seen Dec 6: the Carrot on a Stick
+-- stayed locked in trinket 1 through a /reload).
+local function lockedReason()
+    if UnitCastingInfo("player") then return "you were casting" end
+    for inv = 1, 19 do
+        if IsInventoryItemLocked(inv) then
+            local id = GetInventoryItemID("player", inv)
+            return ("%s is stuck locked. Log out to the character screen and back in to clear it"
+                .. " (a /reload doesn't)"):format(id and C_Item.GetItemNameByID(id) or ("slot " .. inv))
+        end
+    end
+    return "an item in it is locked. If this keeps happening, log out and back in"
+end
+
 local function tryEquip(setID, reason, attempt)
     if not Sets:Exists(setID) then return end
     local name = Sets:GetName(setID)
@@ -152,7 +175,9 @@ local function tryEquip(setID, reason, attempt)
         if attempt < MAX_EQUIP_RETRIES then
             C_Timer.After(1, function() tryEquip(setID, reason, attempt + 1) end)
         else
-            ns:Print("Couldn't equip '%s' (items locked or you were casting).", name)
+            local why = lockedReason()
+            ns:Trace("Sets: giving up on '%s': %s", name, why)
+            ns:Print("Couldn't equip '%s': %s.", name, why)
         end
         return
     end
@@ -214,6 +239,10 @@ ns:On("EQUIPMENT_SWAP_FINISHED", function(_, result, setID)
         end
     end
     check()
+end)
+
+ns:RegisterCallback("SET_EQUIPPED", function(setID)
+    if ns.char and setID then ns.char.lastSetID, ns.char.lastSetName = setID, Sets:GetName(setID) end
 end)
 
 ns:On("EQUIPMENT_SETS_CHANGED", function() Sets:Reconcile() end)
