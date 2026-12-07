@@ -815,7 +815,11 @@ function Bar:Build()
     if bar then return end
     bar = CreateFrame("Frame", "TrepArmoryBar", UIParent, "BackdropTemplate")
     bar:SetClampedToScreen(true)
-    bar:SetFrameStrata("MEDIUM")
+    -- LOW, below the MEDIUM layer most floating windows use (other addons' HUDs, the
+    -- bags), so they draw over the bar. Set here, before the secure slot buttons make
+    -- the bar protected, and Build only runs at login (out of combat). The children
+    -- inherit it; none sets its own. The flyout is its own DIALOG frame.
+    bar:SetFrameStrata("LOW")
     if W.IsForever() then
         bar:SetBackdrop(W.ICON_BACKDROP)
         bar:SetBackdropColor(0, 0, 0, 0.55)

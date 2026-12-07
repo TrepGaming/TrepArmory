@@ -2,6 +2,10 @@
 
 Every version, newest first.
 
+## v0.2.2
+
+- The Armory Bar now sits behind floating windows such as other addons' HUDs and the bags, instead of drawing its buttons over them. Its item lists still open above everything.
+
 ## v0.2.1
 
 - When an equipment set can't be equipped because an item stays locked, the chat message now names the item and tells you to log out to the character screen and back in (a /reload doesn't clear a stuck lock). Previously it only said "items locked or you were casting".

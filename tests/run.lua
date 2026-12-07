@@ -44,7 +44,7 @@ local eventFrames = {}
 local frameLog, uiChildren = {}, {}
 function CreateFrame(kind, name, parent, template)
     local f = proxy()
-    table.insert(frameLog, { frame = f, kind = kind, template = template })
+    table.insert(frameLog, { frame = f, kind = kind, template = template, parent = parent })
     if parent ~= nil and parent == UIParent then table.insert(uiChildren, f) end
     rawset(f, "GetName", function() return name end)
     rawset(f, "SetSize", function(self, w, h) self._w, self._h = w, h end)
@@ -90,7 +90,11 @@ function CreateFrame(kind, name, parent, template)
     rawset(f, "GetPoint", function(self) return unpack(self._dragPoint or self._point or {}) end)
     rawset(f, "SetMovable", function(self, v) self._movable = v end)
     rawset(f, "GetFrameLevel", function() return 5 end)
-    rawset(f, "GetFrameStrata", function() return "MEDIUM" end)
+    rawset(f, "GetFrameStrata", function(self) return rawget(self, "_strata") or "MEDIUM" end)
+    rawset(f, "SetFrameStrata", function(self, v)
+        self._strata = v
+        self._strataInCombat = InCombatLockdown() and true or false
+    end)
     rawset(f, "GetCenter", function() return MOCK.cx, MOCK.cy end)
     rawset(f, "GetRight", function(self) return rawget(self, "_right") or 600 end)
     rawset(f, "GetLeft", function(self) return rawget(self, "_left") or 100 end)
@@ -913,6 +917,9 @@ W.equipLoc[4003] = "INVTYPE_2HWEAPON"
 bag(0).items[8] = 3003; bag(0).items[9] = 4003
 
 check(TrepArmoryBar ~= nil and TrepArmoryBarSets ~= nil, "bar and its set button exist at login")
+check(TrepArmoryBar._strata == "LOW" and TrepArmoryBar._strataInCombat == false,
+    "bar sits on the LOW strata, set out of combat, so floating windows draw over it")
+check(TrepArmoryBarFlyout == nil or TrepArmoryBarFlyout._strata == "DIALOG", "flyout (if built yet) stays on DIALOG")
 check(TrepArmoryBar._point[1] == "CENTER" and TrepArmoryBar._point[3] == "CENTER" and TrepArmoryBar._movable,
     "bar starts unlocked in the middle of the screen")
 check(same(AB:VisibleSlots(), { 13, 14, 16, 17 }), "default: trinkets + main hand + off hand")
@@ -971,6 +978,7 @@ check(TrepArmoryBar:IsShown(), "/ta bar shows it again")
 W.worn[13] = 3001; bag(0).items[30] = 3003; bag(0).size = 40
 TrepArmoryBarSlot14._scripts.OnEnter(TrepArmoryBarSlot14)
 local fly = TrepArmoryBarFlyout
+check(fly._strata == "DIALOG", "flyout opens on DIALOG, above everything")
 check(fly and fly:IsShown(), "hovering a slot opens the list")
 local row1 = fly.buttons[1]
 check(row1 ~= nil and row1:IsShown(), "the list has a row for the bag trinket")
@@ -1533,6 +1541,27 @@ local beforeCount = #skinCalls
 ns.Skin.loadedTheme = "default"
 ns.W.Button(UIParent, "x", 10, function() end)
 check(#skinCalls == beforeCount, "default theme leaves widgets alone")
+
+-- No frame inside the Armory Bar (slot, sets, settings, external buttons, grip, edit
+-- border, icon slots) sets its own strata: they all follow the bar's LOW.
+local parentOf = {}
+for _, e in ipairs(frameLog) do parentOf[e.frame] = e.parent end
+local function insideBar(f)
+    local p = parentOf[f]
+    while p do
+        if p == TrepArmoryBar then return true end
+        p = parentOf[p]
+    end
+    return false
+end
+local barKids, ownStrata = 0, 0
+for _, e in ipairs(frameLog) do
+    if insideBar(e.frame) then
+        barKids = barKids + 1
+        if rawget(e.frame, "_strata") ~= nil then ownStrata = ownStrata + 1 end
+    end
+end
+check(barKids > 10 and ownStrata == 0, "no frame inside the Armory Bar sets its own strata")
 
 print(("%d passed, %d failed"):format(passes, failures))
 os.exit(failures == 0 and 0 or 1)

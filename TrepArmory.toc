@@ -2,7 +2,7 @@
 ## Title: TrepArmory
 ## Notes: Conditional equipping and bank moves for Blizzard Equipment Manager sets, plus saved action bar layouts.
 ## Author: TrepGaming
-## Version: 0.2.1
+## Version: 0.2.2
 ## X-Website: https://github.com/TrepGaming/TrepArmory
 ## OptionalDeps: EllesmereUI
 ## SavedVariables: TrepArmoryDB
