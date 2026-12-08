@@ -326,12 +326,15 @@ end
 ---------------------------------------------------------------------------
 -- Trace listeners (cheap no-ops unless /ta trace is on)
 ---------------------------------------------------------------------------
+-- safe() takes one parameter, so a call that returns no value at all (as
+-- GetInventoryItemID does for an empty slot) arrives as nil instead of
+-- making tostring() error.
 local function safe(v)
     if issecretvalue and issecretvalue(v) then return "<secret>" end
     return tostring(v)
 end
 ns:On("PLAYER_MOUNT_DISPLAY_CHANGED", function()
-    ns:Trace("MOUNT_DISPLAY_CHANGED mounted=%s %s", tostring(IsMounted()), ns:TraceGear())
+    ns:Trace("MOUNT_DISPLAY_CHANGED mounted=%s %s", safe(IsMounted()), ns:TraceGear())
 end)
 ns:On("ITEM_LOCK_CHANGED", function(_, bagOrSlot, slot)
     if not (ns.char and ns.char.trace) then return end
@@ -341,12 +344,12 @@ ns:On("ITEM_LOCK_CHANGED", function(_, bagOrSlot, slot)
             info and tostring(info.itemID) or "nil", info and tostring(info.isLocked) or "nil")
     else
         ns:Trace("ITEM_LOCK_CHANGED inv %s item=%s locked=%s", safe(bagOrSlot),
-            tostring(GetInventoryItemID("player", bagOrSlot)), tostring(IsInventoryItemLocked(bagOrSlot)))
+            safe(GetInventoryItemID("player", bagOrSlot)), safe(IsInventoryItemLocked(bagOrSlot)))
     end
 end)
 ns:On("PLAYER_EQUIPMENT_CHANGED", function(_, slot)
     if slot == 13 or slot == 14 or slot == 16 or slot == 17 then
-        ns:Trace("PLAYER_EQUIPMENT_CHANGED slot %s -> %s", safe(slot), tostring(GetInventoryItemID("player", slot)))
+        ns:Trace("PLAYER_EQUIPMENT_CHANGED slot %s -> %s", safe(slot), safe(GetInventoryItemID("player", slot)))
     end
 end)
 ns:On("EQUIPMENT_SWAP_PENDING", function(_, setID)

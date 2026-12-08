@@ -346,7 +346,8 @@ C_Container = {
     end,
 }
 C_Bank = { FetchPurchasedBankTabIDs = function() return { 6, 7 } end }
-function GetInventoryItemID(_, slot) return W.worn[slot] end
+-- The real client returns no value at all (not nil) for an empty slot.
+function GetInventoryItemID(_, slot) local id = W.worn[slot]; if id then return id end end
 function IsInventoryItemLocked(slot) return W.invLocks[slot] ~= nil end
 local WEAPON = { [16] = true, [17] = true, [18] = true }
 function PickupInventoryItem(slot)
@@ -1562,6 +1563,24 @@ for _, e in ipairs(frameLog) do
     end
 end
 check(barKids > 10 and ownStrata == 0, "no frame inside the Armory Bar sets its own strata")
+
+-- Emptying a trinket or weapon slot must not raise an error, whether or not
+-- /ta trace is on (GetInventoryItemID returns no value for an empty slot).
+do
+    local before = failures
+    for _, traceOn in ipairs({ false, true }) do
+        ns.char.trace = traceOn and {} or nil
+        for _, s in ipairs({ 13, 14, 16, 17 }) do
+            local saved = W.worn[s]
+            W.worn[s] = nil
+            fire("PLAYER_EQUIPMENT_CHANGED", s, true)
+            fire("ITEM_LOCK_CHANGED", s)
+            W.worn[s] = saved
+        end
+    end
+    ns.char.trace = nil
+    check(failures == before, "empty trinket/weapon slot raises no error from the trace listeners")
+end
 
 print(("%d passed, %d failed"):format(passes, failures))
 os.exit(failures == 0 and 0 or 1)
